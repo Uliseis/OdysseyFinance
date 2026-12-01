@@ -177,4 +177,135 @@ final class BridgeQueriesTests: XCTestCase {
         XCTAssertNil(try replica(f).fundPositions(accountId: f.checking.id).cash)
         XCTAssertThrowsError(try replica(f).fundPositions(accountId: UUID()))
     }
+
+    // MARK: - Trading 212
+
+    private let takenAt = BridgeFixture.now.addingTimeInterval(-3_600)
+
+    // A deposit, a conversion to dollars, a buy in each wallet, a sale, a dollar dividend and a
+    // withdrawal. By hand: ZZA 10 at 300.00, 4 sold for 130.00 at a cost of 120.00, 6 left at
+    // 180.00; ZZB 4 at 181.82 (200.00 dollars). Wallets EUR 530.00 and USD 17.68, which is 16.07
+    // at the fixture's dollar rate. The latest Trading 212 valuation is the reading's value.
+    private func addStocksAccount(_ f: BridgeFixture) throws -> Account {
+        let group = try XCTUnwrap(f.ctx.fetch(FetchDescriptor<AccountGroup>()).first { $0.kind == .investment })
+        let account = Account(
+            group: group, externalId: "manual-stocks", type: .broker, institution: "Example", name: "Stocks",
+            currency: "EUR", manualOpeningBalance: 0, costBasisOpeningEur: 900, costBasisOpeningAt: BridgeFixture.day(-40),
+            liveValueSource: "t212")
+        f.ctx.insert(account)
+        func add(_ kind: BrokerEventKind, _ day: Int, key: String? = nil, units: Decimal? = nil, _ amount: String,
+                 _ currency: String = "EUR", eur: String? = nil, rate: String? = nil, counter: String? = nil,
+                 fee: String? = nil, withholding: String? = nil, id: String) {
+            f.ctx.insert(BrokerEvent(
+                id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: "test:v1:\(id)"), account: account,
+                kind: kind.rawValue, occurredAt: BridgeFixture.day(day), instrumentKey: key, ticker: key,
+                isin: key.map { "ZZ0000000\($0.suffix(1))00" }, units: units, amount: Decimal(string: amount)!,
+                currency: currency, amountEur: eur.flatMap { Decimal(string: $0) }, fxRateUsed: rate.flatMap { Decimal(string: $0) },
+                counterAmount: counter.flatMap { Decimal(string: $0) }, counterCurrency: counter == nil ? nil : "USD",
+                fee: fee.flatMap { Decimal(string: $0) }, feeCurrency: fee == nil ? nil : "USD",
+                withholdingTax: withholding.flatMap { Decimal(string: $0) }, withholdingCurrency: withholding == nil ? nil : "USD",
+                source: "statement", importKey: "test:v1:\(id)"))
+        }
+        add(.deposit, -30, "1000.00", id: "D1")
+        add(.conversion, -29, "-200.00", rate: "1.08", counter: "215.68", fee: "-0.32", id: "C1")
+        add(.buy, -28, key: "ZZA", units: 10, "-300.00", id: "B1")
+        add(.buy, -27, key: "ZZB", units: 4, "-200.00", "USD", eur: "-181.82", rate: "1.10", id: "B2")
+        add(.sell, -20, key: "ZZA", units: 4, "130.00", id: "S1")
+        add(.dividend, -10, key: "ZZB", "2.00", "USD", eur: "1.90", rate: "1.05", withholding: "0.35", id: "V1")
+        add(.withdrawal, -5, "-100.00", id: "W1")
+        f.ctx.insert(PortfolioValuation(account: account, asOf: takenAt, marketValueEur: Decimal(string: "921.07")!,
+                                        cashValueEur: Decimal(string: "546.07")!, notes: "auto: t212"))
+        try f.ctx.save()
+        return account
+    }
+
+
+    private var reading: CoreLogic.T212Reading {
+        CoreLogic.T212Reading(
+            takenAt: takenAt, summary: .init(total: Decimal(string: "921.07")!, cash: Decimal(string: "546.07")!, invested: nil),
+            positions: [
+                .init(apiTicker: "ZZA_EQ", isin: "ZZ0000000A00", name: "Example A", currency: "EUR", quantity: 6,
+                      averagePricePaid: nil, currentPrice: nil, currentValueEur: 190, totalCostEur: nil),
+                .init(apiTicker: "ZZB_US_EQ", isin: "ZZ0000000B00", name: "Example B", currency: "USD", quantity: 4,
+                      averagePricePaid: nil, currentPrice: nil, currentValueEur: 185, totalCostEur: nil),
+            ])
+    }
+
+    private func replica(_ f: BridgeFixture, reading: CoreLogic.T212Reading?) throws -> BridgeReplica {
+        var state = BridgeFixture.appState
+        state.trading212Reading = reading
+        return try BridgeReplica(try BridgeExport.make(in: f.ctx, appState: state, redact: true, now: now))
+    }
+
+    func test_trading212Positions_perStockWalletsAndAPnLThatAddsUp() throws {
+        let f = try BridgeFixture()
+        let account = try addStocksAccount(f)
+        let p = try replica(f, reading: reading).trading212Positions(accountId: account.id, instrumentKey: "ZZA", now: now)
+        XCTAssertEqual(p.account, "Stocks")
+        XCTAssertEqual(p.events, 7)
+        XCTAssertEqual(p.readingTakenAt, takenAt)
+
+        let zza = try XCTUnwrap(p.stocks.first { $0.instrumentKey == "ZZA" })
+        XCTAssertTrue(zza.held)
+        XCTAssertEqual(zza.units, 6)
+        XCTAssertEqual(zza.costEur, 180)
+        XCTAssertEqual(zza.averagePriceEur, 30)
+        XCTAssertEqual(zza.valueEur, 190)
+        XCTAssertEqual(zza.unrealisedEur, 10)
+        XCTAssertEqual(zza.realisedEur, 10)
+        let zzb = try XCTUnwrap(p.stocks.first { $0.instrumentKey == "ZZB" })
+        XCTAssertEqual(zzb.costEur, Decimal(string: "181.82"))
+        XCTAssertEqual(zzb.dividendsEur, Decimal(string: "1.90"))
+
+        XCTAssertEqual(p.wallets.map(\.currency), ["EUR", "USD"])
+        XCTAssertEqual(p.wallets.map(\.balance), [530, Decimal(string: "17.68")!])
+        XCTAssertEqual(p.wallets.map(\.balanceEur), [530, Decimal(string: "16.07")!])
+
+        let b = try XCTUnwrap(p.breakdown, p.breakdownProblem ?? "")
+        XCTAssertEqual(b.mode, "reading")
+        XCTAssertEqual(b.pnlEur, Decimal(string: "21.07"))
+        XCTAssertEqual(b.unrealisedEur, Decimal(string: "13.18"))
+        XCTAssertEqual(b.realisedEur, 10)
+        XCTAssertEqual(b.dividendsEur, Decimal(string: "1.90"))
+        XCTAssertEqual(b.feesEur, Decimal(string: "0.30"))
+        XCTAssertEqual(b.currencyEffectEur, Decimal(string: "-3.71"))
+        XCTAssertEqual(b.paidInDifferenceEur, 0)
+        XCTAssertEqual(b.notExplainedEur, 0)
+        XCTAssertEqual(b.failing, [])
+        XCTAssertEqual(b.units.map(\.matches), [true, true])
+
+        let trades = try XCTUnwrap(p.instrumentEvents)
+        XCTAssertEqual(trades.map(\.kind), ["buy", "sell"])
+        XCTAssertEqual(trades.map(\.realisedEur), [nil, 10])
+    }
+
+    func test_trading212Positions_withoutAReading_explainsTheAccountFromItsValuation() throws {
+        let f = try BridgeFixture()
+        let account = try addStocksAccount(f)
+        let p = try replica(f, reading: nil).trading212Positions(accountId: account.id, now: now)
+        let b = try XCTUnwrap(p.breakdown, p.breakdownProblem ?? "")
+        XCTAssertEqual(b.mode, "account")
+        XCTAssertEqual(b.unrealisedEur, Decimal(string: "13.18"))
+        XCTAssertEqual(b.notExplainedEur, 0)
+        XCTAssertNil(b.readingsCheckEur)
+        XCTAssertNil(p.readingTakenAt)
+        XCTAssertEqual(p.stocks.map(\.valueEur), [nil, nil])
+        XCTAssertNil(p.instrumentEvents)
+    }
+
+    // The reading belongs to the account valued from Trading 212; a missing opening leaves no P&L,
+    // and an incomplete history says which stock.
+    func test_trading212Positions_saysWhyWhenItCant() throws {
+        let f = try BridgeFixture()
+        let r = try replica(f, reading: reading)
+        let noOpening = try r.trading212Positions(accountId: f.checking.id, now: now)
+        XCTAssertNil(noOpening.readingTakenAt)
+        XCTAssertNil(noOpening.breakdown)
+        XCTAssertTrue(noOpening.breakdownProblem?.contains("no cost-basis opening") == true, noOpening.breakdownProblem ?? "")
+        // The fixture's broker holds a split leg with no instrument.
+        XCTAssertThrowsError(try r.trading212Positions(accountId: f.broker.id, now: now)) {
+            XCTAssertTrue("\($0)".contains("fixture:split"), "\($0)")
+        }
+        XCTAssertThrowsError(try r.trading212Positions(accountId: UUID(), now: now))
+    }
 }

@@ -59,6 +59,9 @@ public struct BridgeAppState: Codable, Sendable, Equatable {
     public var automation: Automation
     // Optional so snapshots written before the write path still decode.
     public var claude: Claude?
+    // This phone's latest Trading 212 positions reading (kept on the device, never synced), so the
+    // Mac explains the P&L from the same reading.
+    public var trading212Reading: CoreLogic.T212Reading?
 
     // How this phone treats change batches, so the server can tell Claude what will happen.
     public struct Claude: Codable, Sendable, Equatable {
@@ -101,7 +104,8 @@ public struct BridgeAppState: Codable, Sendable, Equatable {
 
     public init(
         cycleStartDay: Int = 1, cycleStartsEarlyOnWeekends: Bool = true, cycleOneOffStarts: [Date]? = nil,
-        currentSpaceId: UUID? = nil, automation: Automation = .init(), claude: Claude? = nil
+        currentSpaceId: UUID? = nil, automation: Automation = .init(), claude: Claude? = nil,
+        trading212Reading: CoreLogic.T212Reading? = nil
     ) {
         self.cycleStartDay = cycleStartDay
         self.cycleStartsEarlyOnWeekends = cycleStartsEarlyOnWeekends
@@ -109,6 +113,7 @@ public struct BridgeAppState: Codable, Sendable, Equatable {
         self.currentSpaceId = currentSpaceId
         self.automation = automation
         self.claude = claude
+        self.trading212Reading = trading212Reading
     }
 
     public var cycle: CoreLogic.Dashboard.Cycle {
