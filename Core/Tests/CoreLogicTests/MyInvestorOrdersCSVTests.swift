@@ -171,6 +171,22 @@ final class MyInvestorOrdersCSVTests: XCTestCase {
         XCTAssertEqual(M.infer(orders: rows, heldUnits: [fundA: 20]).funds[0].reading, .noReading)
     }
 
+    // A later export: units held before its first order, and the sides of orders already saved.
+    func testAReadingStartsFromUnitsAlreadyHeldAndKeepsKnownSides() throws {
+        let rows = try done([
+            "20/03/2030;\(fundA);5.00 EUR;5,000",
+            "20/02/2030;\(fundA);10.00 EUR;10,000",
+            "20/01/2030;\(fundA);30.00 EUR;30,000",
+        ])
+        let orders = M.doneOrders(rows)[0].orders
+
+        // The first row sells 30 of the 40 held before the export: 40 - 30 + 10 - 5 = 15.
+        XCTAssertEqual(M.read(orders, target: 15, start: 40), .resolved([.sell, .buy, .sell]))
+        // With the second order known to be a sale, nothing fits 15.
+        XCTAssertEqual(M.read(orders, target: 15, start: 40, fixed: [nil, .sell, nil]), .noReading)
+        XCTAssertEqual(M.read(orders, target: 5, start: 40, fixed: [.sell, nil, nil]), .resolved([.sell, .sell, .buy]))
+    }
+
     func testToleranceGrowsWithTheNumberOfOrders() throws {
         let rows = try done((1...10).map { String(format: "%02d/01/2030;\(fundA);1.00 EUR;1,001", 11 - $0) })
         // tol = max(0.002, 0.0005 × 10) = 0.005

@@ -43,18 +43,16 @@ enum FundImportText {
             case .archived:
                 return "This account is archived. Unarchive it before importing."
             case .heldWithoutOrders(let isins):
-                return "The orders export has no finished order for \(funds(isins)), so the units entered for it can't be explained. Leave them empty until an order is finished, or export the orders from the very first one."
+                return "The orders export has no finished order for \(funds(isins)) and none is saved, so the units entered for it can't be explained. Leave them empty until an order is finished, or export the orders from the very first one."
             case .unreadableFunds(let noReading, let ambiguous):
                 var why: [String] = []
                 if !noReading.isEmpty {
-                    why.append("The orders for \(funds(noReading)) can't add up to the units entered. Check the units against MyInvestor, and that the export reaches back to the first order.")
+                    why.append("The orders for \(funds(noReading)) can't add up to the units entered. Check the units against MyInvestor, and, for a fund never imported, that the export reaches back to its first order.")
                 }
                 if !ambiguous.isEmpty {
                     why.append("The orders for \(funds(ambiguous)) add up to the units entered in more than one way, so which were buys and which were sales can't be told.")
                 }
                 return why.joined(separator: "\n\n")
-            case .sideConflicts(let keys):
-                return "With the units entered, these orders saved before would change from a buy to a sale or the other way round:\n\(orders(keys))\nCheck the units for those funds."
             case .unitsMismatch(let isins):
                 return "The orders saved before and the new ones don't add up to the units entered for \(funds(isins)). Check the units against MyInvestor. If they're right, an order whose amount MyInvestor has since restated would be counted twice."
             case .unmatchedOrders(let keys):

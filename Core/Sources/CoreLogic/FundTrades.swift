@@ -28,13 +28,11 @@ extension CoreLogic {
         public enum ImportError: Error, Equatable {
             case notInvestmentAccount
             case archived
-            // ISINs held today with no done order in the export: bought before its window, so
-            // the export is incomplete.
+            // ISINs held today with neither a done order in the export nor a saved trade: bought
+            // before its window, so the export is incomplete.
             case heldWithoutOrders([String])
             // ISINs whose done orders fit no buy/sell reading, or more than one.
             case unreadableFunds(noReading: [String], ambiguous: [String])
-            // Import keys already saved with the other side.
-            case sideConflicts([String])
             // ISINs whose saved and new trades don't add up to the units held today: an order
             // saved twice under a restated amount, say.
             case unitsMismatch([String])
@@ -48,6 +46,8 @@ extension CoreLogic {
         // them back as done. They do hold on to the debit already taken for them, so no done
         // order takes it. A trade's amount is the cash its order moved; an order that moved
         // none is a switch leg, and a switch sale is worth what reached the fund it bought.
+        // Orders saved before keep their side, and their amount when the movements don't reach
+        // them, so a later export only needs to cover what's new.
         @MainActor @discardableResult
         public static func importOrders(
             ordersCSV: String, movementsCSV: String, heldUnits: [String: Decimal],
@@ -57,37 +57,49 @@ extension CoreLogic {
             guard !account.archived else { throw ImportError.archived }
             let parsed = try MyInvestorOrdersCSV.parse(ordersCSV)
             let movements = try MyInvestorMovementsCSV.parse(movementsCSV)
-            let inference = MyInvestorOrdersCSV.infer(orders: parsed.rows, heldUnits: heldUnits)
-            guard inference.heldWithoutOrders.isEmpty else {
-                throw ImportError.heldWithoutOrders(inference.heldWithoutOrders.keys.sorted())
-            }
+            let existing = try savedTrades(of: account, in: ctx)
+            let byKey = Dictionary(existing.compactMap { t in t.importKey.map { ($0, t) } }) { first, _ in first }
+            let funds = MyInvestorOrdersCSV.doneOrders(parsed.rows)
+            let listed = Set(funds.map(\.isin))
+            let savedISINs = Set(existing.map(\.isin))
+            let unexplained = heldUnits.filter { !listed.contains($0.key) && !savedISINs.contains($0.key) && $0.value > 0 }
+            guard unexplained.isEmpty else { throw ImportError.heldWithoutOrders(unexplained.keys.sorted()) }
 
+            // A key leaves out the side, so it can be built before the reading.
+            var exportKeys = Set<String>()
             var noReading: [String] = []
             var ambiguous: [String] = []
             var incoming: [(key: String, trade: Funds.Trade)] = []
-            for fund in inference.funds {
-                switch fund.reading {
+            for fund in funds {
+                let keys = keyed(fund.orders.map {
+                    Funds.Trade(isin: fund.isin, date: $0.date, side: .buy, units: $0.units ?? 0, amountEur: $0.amountEur)
+                }).map(\.key)
+                exportKeys.formUnion(keys)
+                let fixed = keys.map { byKey[$0].map { trade(from: $0).side } }
+                // What the saved trades held before the fund's first order in the export. One
+                // saved inside the window but missing from it (a restated amount, say) is left
+                // to the units check.
+                let first = fund.orders.first?.date ?? .distantPast
+                let start = existing.filter { $0.isin == fund.isin && $0.tradeDate < first }
+                    .reduce(Decimal(0)) { $0 + ($1.side == .buy ? $1.units : -$1.units) }
+                // With every side known there is nothing to read; the units check below decides.
+                let reading = fixed.contains { $0 == nil }
+                    ? MyInvestorOrdersCSV.read(fund.orders, target: heldUnits[fund.isin] ?? 0, start: start, fixed: fixed)
+                    : .resolved(fixed.compactMap { $0 })
+                switch reading {
                 case .noReading: noReading.append(fund.isin)
                 case .ambiguous: ambiguous.append(fund.isin)
-                case .resolved: incoming += keyed(fund.trades ?? [])
+                case .resolved(let sides):
+                    incoming += zip(keys, zip(fund.orders, sides)).map { key, pair in
+                        (key, Funds.Trade(isin: fund.isin, date: pair.0.date, side: pair.1,
+                                          units: pair.0.units ?? 0, amountEur: pair.0.amountEur))
+                    }
                 }
             }
             guard noReading.isEmpty, ambiguous.isEmpty else {
                 throw ImportError.unreadableFunds(noReading: noReading, ambiguous: ambiguous)
             }
-
-            let existing = try savedTrades(of: account, in: ctx)
-            let byKey = Dictionary(existing.compactMap { t in t.importKey.map { ($0, t) } }) { first, _ in first }
-            var fresh: [(key: String, trade: Funds.Trade)] = []
-            var conflicts: [String] = []
-            for item in incoming {
-                if let saved = byKey[item.key] {
-                    if trade(from: saved).side != item.trade.side { conflicts.append(item.key) }
-                } else {
-                    fresh.append(item)
-                }
-            }
-            guard conflicts.isEmpty else { throw ImportError.sideConflicts(conflicts.sorted()) }
+            let fresh = incoming.filter { byKey[$0.key] == nil }
 
             // Saved and new trades together must come to today's units. Otherwise an order is
             // saved twice (a restated amount gives it a second key) or a trade is missing.
@@ -111,7 +123,11 @@ extension CoreLogic {
                 (orders[$0].date, orders[$0].side == .buy ? 0 : 1, incoming[$0].key)
                     < (orders[$1].date, orders[$1].side == .buy ? 0 : 1, incoming[$1].key)
             }
-            let gains = Funds.saleGains(sequence.map { orders[$0] })
+            // Lots bought before the export's window are among the saved trades it leaves out.
+            let before = chronological(existing.filter { !exportKeys.contains($0.importKey ?? "") }).map(trade(from:))
+            let gains = Funds.saleGains(before + sequence.map { orders[$0] })
+                .filter { $0.key >= before.count }
+                .map { (key: $0.key - before.count, value: $0.value) }
             // Matched as buys: a sale in progress has no credit yet.
             let inProgress = parsed.rows.filter { $0.status == .inProgress }.map {
                 Funds.Trade(isin: $0.isin, date: $0.date, side: .buy, units: 0, amountEur: $0.amountEur)
@@ -126,12 +142,24 @@ extension CoreLogic {
             // A leg already saved in a switch keeps its partner, even if a closer one turns up.
             var groups: [UUID: [FundTrade]] = [:]
             for t in existing { if let g = t.switchGroupId { groups[g, default: []].append(t) } }
+            // A saved order settled by cash whose settlement days fall outside the movements
+            // export keeps its saved amount: no movement there says nothing about it.
+            let span = movements.map(\.operationDate).min().flatMap { from in
+                movements.map(\.operationDate).max().map { from...$0 }
+            }
+            func covered(_ date: Date) -> Bool {
+                guard let span else { return false }
+                return span.contains(date) && span.contains(Funds.dayStart(date).addingTimeInterval(6 * 86_400))
+            }
             var savedPartner: [Int: FundTrade] = [:]
+            var kept: [Int] = []
             var open: [Int] = []
             for i in orders.indices where cash[i] == nil {
                 if let leg = byKey[incoming[i].key], let g = leg.switchGroupId,
                    let partner = groups[g]?.first(where: { $0 !== leg }) {
                     savedPartner[i] = partner
+                } else if let leg = byKey[incoming[i].key], leg.switchGroupId == nil, !covered(orders[i].date) {
+                    kept.append(i)
                 } else {
                     open.append(i)
                 }
@@ -143,6 +171,7 @@ extension CoreLogic {
 
             let index = Dictionary(uniqueKeysWithValues: incoming.enumerated().map { ($1.key, $0) })
             var amounts = moved
+            for i in kept { amounts[i] = byKey[incoming[i].key]!.amountEur }
             for pair in newPairs { amounts[pair.sell] = moved[pair.buy] }
             for (i, partner) in savedPartner where orders[i].side == .sell {
                 amounts[i] = partner.importKey.flatMap { index[$0] }.map { moved[$0] } ?? partner.amountEur
@@ -212,9 +241,10 @@ extension CoreLogic {
             public var prefill: Decimal? { newOrders == 0 ? savedUnits : nil }
         }
 
-        // For the units held today that an import asks for, for every ISIN in the orders export,
-        // sorted: what the fund's saved trades add up to and how many of the export's done
-        // orders are new. For a fund without saved trades nothing says how much was sold.
+        // For the units held today that an import asks for, for every ISIN in the orders export
+        // and every fund still held by saved trades, sorted: what the fund's saved trades add up
+        // to and how many of the export's done orders are new. For a fund without saved trades
+        // nothing says how much was sold.
         @MainActor
         public static func guessHeldUnits(
             ordersCSV: String, for account: Account, in ctx: ModelContext
@@ -233,7 +263,7 @@ extension CoreLogic {
                 }
                 newOrders[fund.isin] = keyed(trades).filter { !savedKeys.contains($0.key) }.count
             }
-            return Set(parsed.rows.map(\.isin)).sorted().map { isin in
+            return Set(parsed.rows.map(\.isin)).union(held.filter { $0.value != 0 }.keys).sorted().map { isin in
                 HeldUnitsGuess(isin: isin, savedUnits: held[isin], newOrders: newOrders[isin] ?? 0)
             }
         }
