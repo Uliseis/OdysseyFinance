@@ -287,6 +287,166 @@ final class FundPriceClientsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(seen).url?.path, "/api/search/ZZ0000000A00")
     }
 
+    // MARK: EODHD stocks and forex
+
+    private let stockSearch = Data("""
+    [
+      {"Code":"0P0000ZZZC","Exchange":"EUFUND","Name":"Example Stock Fund","Type":"FUND","Currency":"EUR","ISIN":"ZZ0000000S01"},
+      {"Code":"ZZB","Exchange":"BR","Name":"Example Stock","Type":"Common Stock","Currency":"EUR","ISIN":"ZZ0000000S01"},
+      {"Code":"ZZP","Exchange":"PA","Name":"Example Stock","Type":"Common Stock","Currency":"EUR","ISIN":"ZZ0000000S01"},
+      {"Code":"ZZF","Exchange":"F","Name":"Example Stock","Type":"Common Stock","Currency":"EUR","ISIN":"ZZ0000000S01"},
+      {"Code":"ZZA","Exchange":"US","Name":"Example Stock","Type":"Common Stock","Currency":"USD","ISIN":"ZZ0000000S01"},
+      {"Code":"ZZQ","Exchange":"US","Name":"Example Other Stock","Type":"Common Stock","Currency":"USD","ISIN":"ZZ0000000S02"},
+      {"Code":"ZZL","Exchange":"LSE","Name":"Example Stock","Type":"Common Stock","Currency":"GBX","ISIN":"ZZ0000000S01"},
+      {"Code":"ZZM","Exchange":"MX","Name":"Example Stock","Type":"Common Stock","Currency":"MXN","ISIN":"ZZ0000000S01"},
+      {"Code":null,"Exchange":"XETRA","Name":"Example Without Code","Type":"Common Stock","Currency":"EUR","ISIN":"ZZ0000000S01"},
+      {"Code":"ZZN","Exchange":"US","Name":"Example Without ISIN","Type":"Common Stock","Currency":"USD","ISIN":null}
+    ]
+    """.utf8)
+
+    func testEODHDListingTakesTheHomeExchangeOfTheCurrency() throws {
+        let stock = "ZZ0000000S01"
+        func symbol(_ currency: String) throws -> String {
+            try EODHDClient.decodeListing(stockSearch, isin: stock, currency: currency).symbol
+        }
+        XCTAssertEqual(try symbol("USD"), "ZZA.US")
+        XCTAssertEqual(try symbol("GBX"), "ZZL.LSE")
+        XCTAssertEqual(try symbol("EUR"), "ZZF.F", "XETRA has no code here, and F comes before PA and BR")
+        XCTAssertEqual(try symbol("MXN"), "ZZM.MX", "a currency without a preference takes its one listing")
+        XCTAssertEqual(try EODHDClient.decodeListing(stockSearch, isin: stock, currency: "USD"),
+                       StockListing(code: "ZZA", exchange: "US"))
+    }
+
+    func testEODHDListingFollowsTheEuroExchangeOrder() throws {
+        let order = ["XETRA", "F", "PA", "AS", "MC", "MI", "BR"]
+        for (i, expected) in order.enumerated() {
+            let rows = (order[i...] + ["VI"]).reversed().map {
+                #"{"Code":"ZZ\#($0)","Exchange":"\#($0)","Currency":"EUR","ISIN":"ZZ0000000S01"}"#
+            }
+            let json = Data("[\(rows.joined(separator: ","))]".utf8)
+            XCTAssertEqual(try EODHDClient.decodeListing(json, isin: "ZZ0000000S01", currency: "EUR").exchange, expected)
+        }
+    }
+
+    func testEODHDListingTieBreakIsByExchangeThenCode() throws {
+        let json = Data("""
+        [
+          {"Code":"ZZY","Exchange":"VX","Currency":"CHF","ISIN":"ZZ0000000S01"},
+          {"Code":"ZZX","Exchange":"SW","Currency":"CHF","ISIN":"ZZ0000000S01"},
+          {"Code":"ZZW","Exchange":"SW","Currency":"CHF","ISIN":"ZZ0000000S01"},
+          {"Code":"ZZB","Exchange":"US","Currency":"USD","ISIN":"ZZ0000000S01"},
+          {"Code":"ZZA","Exchange":"US","Currency":"USD","ISIN":"ZZ0000000S01"}
+        ]
+        """.utf8)
+        XCTAssertEqual(try EODHDClient.decodeListing(json, isin: "ZZ0000000S01", currency: "CHF").symbol, "ZZW.SW")
+        XCTAssertEqual(try EODHDClient.decodeListing(json, isin: "ZZ0000000S01", currency: "USD").symbol, "ZZA.US")
+    }
+
+    func testEODHDListingIgnoresTheFundRowAndOtherCurrencies() {
+        let fundOnly = Data(#"[{"Code":"0P0000ZZZC","Exchange":"EUFUND","Currency":"EUR","ISIN":"ZZ0000000S01"}]"#.utf8)
+        for (body, currency) in [(fundOnly, "EUR"), (stockSearch, "CAD"), (Data("[]".utf8), "USD")] {
+            XCTAssertThrowsError(try EODHDClient.decodeListing(body, isin: "ZZ0000000S01", currency: currency)) {
+                XCTAssertEqual($0 as? FundPriceError, .notFound)
+            }
+        }
+    }
+
+    func testEODHDListingOfAnUnreadableBodyIsAParseErrorOrTheDailyLimit() {
+        XCTAssertThrowsError(try EODHDClient.decodeListing(
+            Data("You exceeded your daily API requests limit.".utf8), isin: "ZZ0000000S01", currency: "USD")
+        ) { XCTAssertEqual($0 as? FundPriceError, .rateLimited) }
+        XCTAssertThrowsError(try EODHDClient.decodeListing(
+            Data(#"{"unexpected":true}"#.utf8), isin: "ZZ0000000S01", currency: "USD")
+        ) {
+            guard case .parse = $0 as? FundPriceError else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testEODHDLookupListingSearchesTheISIN() async throws {
+        var seen: URLRequest?
+        StubURLProtocol.handler = { req in
+            seen = req
+            return (200, self.stockSearch)
+        }
+        let client = EODHDClient(apiKey: key, session: StubURLProtocol.session())
+        let listing = try await client.lookupListing(isin: "ZZ0000000S01", currency: "GBX")
+        XCTAssertEqual(listing.symbol, "ZZL.LSE")
+        XCTAssertEqual(try XCTUnwrap(seen).url?.path, "/api/search/ZZ0000000S01")
+
+        StubURLProtocol.handler = { _ in (401, Data()) }
+        do {
+            _ = try await client.lookupListing(isin: "ZZ0000000S01", currency: "GBX")
+            XCTFail("expected unauthorized")
+        } catch {
+            XCTAssertEqual(error as? FundPriceError, .unauthorized)
+        }
+    }
+
+    func testEODHDClosesRequestAddressesTheSymbolWithTheKeyOnlyInApiToken() async throws {
+        var seen: URLRequest?
+        StubURLProtocol.handler = { req in
+            seen = req
+            return (200, Data(#"[{"date":"2026-03-13","close":141.37}]"#.utf8))
+        }
+        let client = EODHDClient(apiKey: key, session: StubURLProtocol.session())
+        _ = try await client.closes(symbol: "ZZA.US", since: day("2025-03-17"), asOf: day("2026-03-16"))
+        let req = try XCTUnwrap(seen)
+        XCTAssertEqual(req.url?.path, "/api/eod/ZZA.US")
+        XCTAssertEqual(query(req), ["api_token": key, "fmt": "json", "from": "2025-03-17", "to": "2026-03-16"])
+        XCTAssertEqual(req.url!.absoluteString.components(separatedBy: key).count, 2)
+    }
+
+    // The unadjusted close: splits are followed through the units, so an adjusted price would count them twice.
+    func testEODHDClosesAreTheUnadjustedCloseExactAndOldestFirst() async throws {
+        StubURLProtocol.handler = { _ in
+            (200, Data("""
+            [
+              {"date":"2026-03-04","open":70.12,"high":71.3,"low":69.8,"close":70.6834,"adjusted_close":35.3417,"volume":1200},
+              {"date":"2026-03-02","open":140.1,"high":142,"low":139.5,"close":141.37,"adjusted_close":70.685,"volume":900},
+              {"date":"2026-03-03","open":null,"high":null,"low":null,"close":null,"adjusted_close":null,"volume":0}
+            ]
+            """.utf8))
+        }
+        let client = EODHDClient(apiKey: key, session: StubURLProtocol.session())
+        let closes = try await client.closes(symbol: "ZZA.US", since: day("2026-03-01"), asOf: day("2026-03-05"))
+        XCTAssertEqual(closes, [
+            DailyClose(day: day("2026-03-02"), close: Decimal(string: "141.37")!),
+            DailyClose(day: day("2026-03-04"), close: Decimal(string: "70.6834")!),
+        ])
+        XCTAssertEqual(closes.map(\.close.description), ["141.37", "70.6834"])
+    }
+
+    func testEODHDClosesNeverReachPastAYearAndAnEmptyAnswerIsNotFound() async throws {
+        var froms: [String] = []
+        StubURLProtocol.handler = { req in
+            froms.append(self.query(req)["from"] ?? "")
+            return (200, Data("[]".utf8))
+        }
+        let client = EODHDClient(apiKey: key, session: StubURLProtocol.session())
+        do {
+            _ = try await client.closes(symbol: "ZZA.US", since: day("2024-06-01"), asOf: day("2026-03-16"))
+            XCTFail("expected notFound")
+        } catch {
+            XCTAssertEqual(error as? FundPriceError, .notFound)
+        }
+        XCTAssertEqual(froms, ["2025-03-16"])
+    }
+
+    func testEODHDEuroRatesAreTheForexPairsCloses() async throws {
+        var paths: [String] = []
+        StubURLProtocol.handler = { req in
+            paths.append(req.url?.path ?? "")
+            return (200, Data("""
+            [{"date":"2026-03-02","open":1.0812,"high":1.0851,"low":1.0799,"close":1.0834,"adjusted_close":1.0834,"volume":0}]
+            """.utf8))
+        }
+        let client = EODHDClient(apiKey: key, session: StubURLProtocol.session())
+        let usd = try await client.euroRates(currency: "USD", since: day("2026-03-01"))
+        _ = try await client.euroRates(currency: "GBP", since: day("2026-03-01"))
+        XCTAssertEqual(paths, ["/api/eod/EURUSD.FOREX", "/api/eod/EURGBP.FOREX"])
+        XCTAssertEqual(usd, [DailyClose(day: day("2026-03-02"), close: Decimal(string: "1.0834")!)])
+    }
+
     // MARK: Keychain
 
     func testEODHDKeyRoundTripsThroughTheKeychain() throws {

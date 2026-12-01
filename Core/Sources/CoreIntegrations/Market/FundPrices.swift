@@ -28,6 +28,32 @@ public struct FundInfo: Equatable, Sendable {
     }
 }
 
+// A stock's listing on one exchange, as EODHD names it.
+public struct StockListing: Equatable, Sendable {
+    public let code: String
+    public let exchange: String
+
+    public init(code: String, exchange: String) {
+        self.code = code
+        self.exchange = exchange
+    }
+
+    // What /eod addresses it by.
+    public var symbol: String { "\(code).\(exchange)" }
+}
+
+// One day's closing price, or one day's euro exchange rate (units of the currency per euro).
+// `day` is the UTC start of the day.
+public struct DailyClose: Codable, Equatable, Sendable {
+    public let day: Date
+    public let close: Decimal
+
+    public init(day: Date, close: Decimal) {
+        self.day = day
+        self.close = close
+    }
+}
+
 public enum FundPriceError: Error, Equatable {
     case notFound
     case unauthorized
@@ -63,4 +89,14 @@ enum FundDates {
         f.dateFormat = "yyyy-MM-dd"
         return f
     }()
+}
+
+// Stock prices for charts, and the euro rates that convert them.
+public protocol StockPriceSource: Sendable {
+    // The listing in the currency the broker prices the stock in.
+    func lookupListing(isin: String, currency: String) async throws -> StockListing
+    // Oldest first and never empty: the unadjusted closes since `since`, no further back than a year.
+    func closes(symbol: String, since: Date) async throws -> [DailyClose]
+    // The same for the currency's rate against the euro.
+    func euroRates(currency: String, since: Date) async throws -> [DailyClose]
 }

@@ -6,7 +6,7 @@ import FoundationNetworking
 // EODHD end-of-day prices; European funds sit on its virtual EUFUND exchange as <ISIN>.EUFUND.
 // The key travels only as the api_token query item, so nothing that can reach a log or the
 // UI (error bodies, URLError) is allowed to carry the request URL.
-public struct EODHDClient: FundPriceSource, Sendable {
+public struct EODHDClient: FundPriceSource, StockPriceSource, Sendable {
     public let baseURL: URL
     let apiKey: String
     let session: URLSession
@@ -27,8 +27,12 @@ public struct EODHDClient: FundPriceSource, Sendable {
     }
 
     func makeRequest(isin: String, from: Date, to: Date) -> URLRequest {
+        makeRequest(symbol: "\(isin).EUFUND", from: from, to: to)
+    }
+
+    func makeRequest(symbol: String, from: Date, to: Date) -> URLRequest {
         var comps = URLComponents(
-            url: baseURL.appendingPathComponent("eod/\(isin).EUFUND"), resolvingAgainstBaseURL: false)!
+            url: baseURL.appendingPathComponent("eod/\(symbol)"), resolvingAgainstBaseURL: false)!
         comps.queryItems = [
             URLQueryItem(name: "api_token", value: apiKey),
             URLQueryItem(name: "fmt", value: "json"),
@@ -71,6 +75,25 @@ public struct EODHDClient: FundPriceSource, Sendable {
         return quotes
     }
 
+    public func lookupListing(isin: String, currency: String) async throws -> StockListing {
+        try Self.decodeListing(try await fetch(makeSearchRequest(isin: isin)), isin: isin, currency: currency)
+    }
+
+    public func closes(symbol: String, since: Date) async throws -> [DailyClose] {
+        try await closes(symbol: symbol, since: since, asOf: .now)
+    }
+
+    func closes(symbol: String, since: Date, asOf: Date) async throws -> [DailyClose] {
+        let limit = FundDates.utc.date(byAdding: .day, value: -Self.historyDays, to: asOf)!
+        let closes = try Self.decodeCloses(try await fetch(makeRequest(symbol: symbol, from: max(since, limit), to: asOf)))
+        guard !closes.isEmpty else { throw FundPriceError.notFound }
+        return closes
+    }
+
+    public func euroRates(currency: String, since: Date) async throws -> [DailyClose] {
+        try await closes(symbol: "EUR\(currency).FOREX", since: since)
+    }
+
     private func fetch(_ request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
@@ -103,8 +126,12 @@ public struct EODHDClient: FundPriceSource, Sendable {
         body.lowercased().contains("limit")
     }
 
-    // Oldest first. Rows without a positive close (no NAV that day) are dropped.
     public static func decodeHistory(_ data: Data, isin: String, currency: String) throws -> [FundQuote] {
+        try decodeCloses(data).map { FundQuote(isin: isin, day: $0.day, price: $0.close, currency: currency) }
+    }
+
+    // Oldest first. Rows without a positive close (no NAV or trading that day) are dropped.
+    public static func decodeCloses(_ data: Data) throws -> [DailyClose] {
         let rows: [Row]
         do {
             rows = try JSONDecoder().decode([Row].self, from: quotingClose(data))
@@ -113,34 +140,59 @@ public struct EODHDClient: FundPriceSource, Sendable {
             if mentionsLimit(body) { throw FundPriceError.rateLimited }
             throw FundPriceError.parse("EODHD body is not a price list: \(body.prefix(80))")
         }
-        var quotes: [FundQuote] = []
+        var closes: [DailyClose] = []
         for row in rows {
             guard let close = row.close else { continue }
             guard let day = FundDates.isoDay.date(from: row.date),
                   let price = Decimal(string: close, locale: FundDates.posix)
             else { throw FundPriceError.parse("EODHD row \(row.date): \(close)") }
-            if price > 0 {
-                quotes.append(FundQuote(isin: isin, day: day, price: price, currency: currency))
-            }
+            if price > 0 { closes.append(DailyClose(day: day, close: price)) }
         }
-        return quotes.sorted { $0.day < $1.day }
+        return closes.sorted { $0.day < $1.day }
     }
 
     // Search also matches the same ISIN listed on stock exchanges; only the EUFUND row is the
     // fund's NAV, the one /eod serves.
     public static func decodeSearch(_ data: Data, isin: String) throws -> FundInfo {
-        let rows: [SearchRow]
+        guard let row = try decodeSearchRows(data).first(where: { $0.Exchange == "EUFUND" && $0.ISIN == isin }),
+              let name = row.Name, let currency = row.Currency
+        else { throw FundPriceError.notFound }
+        return FundInfo(isin: isin, name: name, currency: currency)
+    }
+
+    // By the currency a stock is priced in, the exchanges to take it from, best first; any other
+    // listing in that currency comes after them.
+    static let preferredExchanges: [String: [String]] = [
+        "USD": ["US"],
+        "GBX": ["LSE"],
+        "EUR": ["XETRA", "F", "PA", "AS", "MC", "MI", "BR"],
+    ]
+
+    // A stock is listed on several exchanges, in several currencies, and can share its ISIN with a
+    // fund row; its prices are those of a listing in the currency the broker prices it in. Ties go
+    // by exchange, then code, so the same search always picks the same listing.
+    public static func decodeListing(_ data: Data, isin: String, currency: String) throws -> StockListing {
+        let preferred = preferredExchanges[currency] ?? []
+        func rank(_ listing: StockListing) -> (Int, String, String) {
+            (preferred.firstIndex(of: listing.exchange) ?? preferred.count, listing.exchange, listing.code)
+        }
+        let listings = try decodeSearchRows(data).compactMap { row -> StockListing? in
+            guard row.ISIN == isin, row.Currency == currency, let code = row.Code, let exchange = row.Exchange,
+                  !code.isEmpty, exchange != "EUFUND" else { return nil }
+            return StockListing(code: code, exchange: exchange)
+        }
+        guard let best = listings.min(by: { rank($0) < rank($1) }) else { throw FundPriceError.notFound }
+        return best
+    }
+
+    private static func decodeSearchRows(_ data: Data) throws -> [SearchRow] {
         do {
-            rows = try JSONDecoder().decode([SearchRow].self, from: data)
+            return try JSONDecoder().decode([SearchRow].self, from: data)
         } catch {
             let body = String(decoding: data, as: UTF8.self)
             if mentionsLimit(body) { throw FundPriceError.rateLimited }
             throw FundPriceError.parse("EODHD body is not a search result: \(body.prefix(80))")
         }
-        guard let row = rows.first(where: { $0.Exchange == "EUFUND" && $0.ISIN == isin }),
-              let name = row.Name, let currency = row.Currency
-        else { throw FundPriceError.notFound }
-        return FundInfo(isin: isin, name: name, currency: currency)
     }
 
     // JSONDecoder has decoded Decimal through Double on some Foundation versions
@@ -160,6 +212,7 @@ public struct EODHDClient: FundPriceSource, Sendable {
 
     // Optional throughout: a null in an unrelated listing mustn't fail the whole search.
     struct SearchRow: Decodable {
+        let Code: String?
         let Exchange: String?
         let Name: String?
         let Currency: String?
