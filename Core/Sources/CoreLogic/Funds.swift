@@ -273,6 +273,26 @@ extension CoreLogic {
             return series
         }
 
+        // One fund's money-weighted yearly return: each buy is money paid in on its day, each sale
+        // money taken out, and its value at `now` taken out last. A sold-out fund ends at its last
+        // sale, so its span is the time it was held. A switch's legs count within each fund only.
+        public static func annualReturn(isin: String, trades: [Trade], valueEur: Decimal?, now: Date) -> Investments.AnnualReturn? {
+            let own = trades.filter { $0.isin == isin }
+            guard let since = own.map(\.date).min() else { return nil }
+            let end: Date, endValue: Decimal
+            if positions(own).first?.units == 0 {
+                guard let lastSale = own.filter({ $0.side == .sell }).map(\.date).max() else { return nil }
+                (end, endValue) = (lastSale, 0)
+            } else {
+                guard let valueEur else { return nil }
+                (end, endValue) = (now, valueEur)
+            }
+            let flows = own.map { (at: $0.date, eur: $0.side == .buy ? $0.amountEur : -$0.amountEur) }
+            guard end.timeIntervalSince(since) >= Investments.annualReturnMinDays * 86_400,
+                  let rate = Investments.moneyWeightedRate(flows: flows, endValue: endValue, end: end) else { return nil }
+            return Investments.AnnualReturn(since: since, ratePerYear: rate)
+        }
+
         // MARK: - Cash
 
         public struct CashDay: Equatable, Sendable {
