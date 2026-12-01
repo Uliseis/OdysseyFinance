@@ -381,6 +381,59 @@ final class FundPriceYearTests: XCTestCase {
         XCTAssertTrue(outcome.updated.isEmpty)
     }
 
+    // Called with the day before, it runs after a refresh that counted requests for the new day.
+    func testAYearFetchThatRunsAfterMidnightKeepsTheNewDaysCount() async throws {
+        let ctx = try S.makeContext()
+        let acc = try makeAccount(ctx)
+        source.delay = .milliseconds(20)
+        let (source, cache, keys, a) = (self.source!, self.cache!, self.keys!, self.a)
+        let beforeMidnight = day(14).addingTimeInterval(-60)
+        var year: Task<R.YearOutcome, Never>?
+        source.onRequest = {
+            guard year == nil else { return }
+            year = Task {
+                await R.loadYear(isin: a, keychain: keys, fundPrices: { _ in source }, fundPriceCache: cache, now: beforeMidnight)
+            }
+        }
+
+        let outcome = await run(ctx, at: day(14).addingTimeInterval(1800))
+        let yearOutcome = await year?.value
+
+        XCTAssertEqual(outcome.updated, [acc.id], "\(outcome.failures)")
+        XCTAssertEqual(yearOutcome, .fetched)
+        XCTAssertEqual(cache.cache.requestDay, day(14), "the day never goes back")
+        XCTAssertEqual(cache.cache.requestCount, 5, "the refresh's four and the year's one")
+        XCTAssertEqual(cache.cache.yearAttempts[a], day(14))
+        XCTAssertEqual(cache.cache.funds[a]?.yearFetchedDay, day(14))
+    }
+
+    // Called with the day before, it runs after a year fetch that counted requests for the new day.
+    func testARunThatRunsAfterMidnightKeepsTheNewDaysCount() async throws {
+        let ctx = try S.makeContext()
+        let acc = try makeAccount(ctx)
+        source.delay = .milliseconds(20)
+        let (source, cache, keys) = (self.source!, self.cache!, self.keys!)
+        let beforeMidnight = day(14).addingTimeInterval(-60)
+        var refresh: Task<R.Outcome, Never>?
+        source.onRequest = {
+            guard refresh == nil else { return }
+            refresh = Task {
+                await R.run(in: ctx, keychain: keys, fundPrices: { _ in source }, fundPriceCache: cache, now: beforeMidnight)
+            }
+        }
+
+        let yearOutcome = await loadYear(at: day(14).addingTimeInterval(1800))
+        let outcome = await refresh?.value
+
+        XCTAssertEqual(yearOutcome, .fetched)
+        XCTAssertEqual(outcome?.updated, [acc.id], "\(outcome?.failures ?? [])")
+        XCTAssertEqual(source.lookups, [a, b])
+        XCTAssertEqual(source.latests, [a, b], "the fund fetched for the new day isn't fetched again")
+        XCTAssertEqual(cache.cache.requestDay, day(14), "the day never goes back")
+        XCTAssertEqual(cache.cache.requestCount, 4)
+        XCTAssertEqual(cache.cache.yearAttempts[a], day(14))
+    }
+
     func testARefreshAfterTheYearKeepsItsDays() async throws {
         let ctx = try S.makeContext()
         _ = try makeAccount(ctx)

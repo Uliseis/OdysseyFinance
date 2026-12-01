@@ -561,7 +561,7 @@ extension CoreLogic {
             _ isins: [String], since: [String: Date], store: any FundPriceCacheStore,
             source: any FundPriceSource, today: Date
         ) async -> PriceRefresh {
-            let (loaded, unreadable) = cacheForToday(store, today: today)
+            let (loaded, unreadable, today) = cacheForToday(store, today: today)
             var result = PriceRefresh(cache: loaded, unreadableCache: unreadable)
             func save() {
                 do { try store.save(result.cache) } catch { result.saveFailure = "\(error)" }
@@ -647,11 +647,11 @@ extension CoreLogic {
         private static let capReached = "no EODHD requests left today"
         private static let notListed = "EODHD doesn't list this ISIN as a fund"
 
-        // The cache with today's request count, and what one that couldn't be read means for
-        // this run.
+        // The cache with today's request count, what one that couldn't be read means for this run,
+        // and the day its requests count against.
         private static func cacheForToday(
             _ store: any FundPriceCacheStore, today: Date
-        ) -> (cache: FundPriceCache, unreadable: String?) {
+        ) -> (cache: FundPriceCache, unreadable: String?, today: Date) {
             let loaded = store.load()
             var cache = loaded ?? FundPriceCache()
             var unreadable: String?
@@ -669,13 +669,16 @@ extension CoreLogic {
                     unreadable = "no fund prices are fetched today"
                 }
             }
+            // One that waited behind another past midnight UTC, or a clock set back, can start with
+            // an earlier day: the later day already counted stays, so its count is never reset.
+            if let day = cache.requestDay, day > today { return (cache, unreadable, day) }
             if cache.requestDay != today {
                 cache.requestDay = today
                 cache.requestCount = 0
                 cache.failedLookups = [:]
                 cache.yearAttempts = [:]
             }
-            return (cache, unreadable)
+            return (cache, unreadable, today)
         }
 
         // A lookup first when the cache doesn't know the fund, then the year in one request, taken
@@ -688,6 +691,7 @@ extension CoreLogic {
             store: any FundPriceCacheStore, today: Date
         ) async -> YearOutcome {
             let loaded = cacheForToday(store, today: today)
+            let today = loaded.today
             var cache = loaded.cache
             if cache.funds[isin]?.yearFetchedDay != nil { return .alreadyHad }
             if cache.yearAttempts[isin] == today { return .notToday("a year of prices was already asked for today") }
