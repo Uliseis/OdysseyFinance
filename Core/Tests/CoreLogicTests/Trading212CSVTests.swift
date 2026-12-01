@@ -129,6 +129,12 @@ final class Trading212CSVTests: XCTestCase {
         var euros = S.adrFee
         euros["Currency (Total)"] = "EUR"
         XCTAssertEqual(try P.parse(S.csv(S.older.filter { $0 != "Total (CCY)" }, [euros])).first?.amount, d("-0.03"))
+        // A fee is a charge however it is printed.
+        var positive = S.adrFee
+        positive["accountTotal"] = "0.02"
+        XCTAssertEqual(try P.parse(S.csv(S.newer, [positive])).first?.amount, d("-0.02"))
+        euros["Total"] = "0.03"
+        XCTAssertEqual(try P.parse(S.csv(S.older.filter { $0 != "Total (CCY)" }, [euros])).first?.amount, d("-0.03"))
     }
 
     func test_splitLegs_moveNoCash_andIgnoreTheirTotalAndResult() throws {

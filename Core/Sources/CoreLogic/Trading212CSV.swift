@@ -113,13 +113,14 @@ extension CoreLogic {
                     amount = kind == .deposit ? total : -total
                     currency = try r.required("Currency (Total)")
                 case .fee:
-                    // Charged to the euro wallet even when Currency (Total) says otherwise.
+                    // Charged to the euro wallet even when Currency (Total) says otherwise, and a
+                    // charge however it is printed.
                     units = try r.number("No. of shares")
                     if let column = accountTotal, let charged = try r.number(column) {
-                        amount = charged
+                        amount = -abs(charged)
                         currency = accountCurrency
                     } else if r.text("Currency (Total)") == accountCurrency {
-                        amount = try r.requiredNumber("Total")
+                        amount = -abs(try r.requiredNumber("Total"))
                         currency = accountCurrency
                     } else if let column = accountTotal {
                         throw ParseError.missingValue(line: r.line, column: column)
