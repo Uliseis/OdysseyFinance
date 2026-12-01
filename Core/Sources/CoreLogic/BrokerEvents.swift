@@ -172,6 +172,9 @@ extension CoreLogic {
             case conflictingRows([String])
             // Import keys whose content differs from the event saved under that key.
             case changedRows([String])
+            // "<new key> is <other key>": a row without an ID matching, but for its ticker and name,
+            // one saved or in another statement under a different key (a later export renamed it).
+            case rekeyedRows([String])
             // Conversions between two currencies other than the euro.
             case unsupportedConversions([String])
             // "yyyy-MM-dd USD" for every rate a new event needs and the import wasn't given.
@@ -199,6 +202,7 @@ extension CoreLogic {
 
             var incoming: [String: Trading212CSV.Row] = [:]
             var order: [String] = []
+            var files: [String: Set<Int>] = [:]
             var conflicting = Set<String>()
             for (i, csv) in csvs.enumerated() {
                 let rows: [Trading212CSV.Row]
@@ -206,6 +210,7 @@ extension CoreLogic {
                     throw ImportError.unreadable(file: i + 1, e)
                 }
                 for row in rows {
+                    files[row.importKey, default: []].insert(i)
                     if let seen = incoming[row.importKey] {
                         if Content(seen) != Content(row) { conflicting.insert(row.importKey) }
                     } else {
@@ -227,6 +232,27 @@ extension CoreLogic {
             let changed = order.filter { key in existing[key].map { Content($0) != Content(incoming[key]!) } ?? false }
             guard changed.isEmpty else { throw ImportError.changedRows(changed) }
             let fresh = order.filter { existing[$0] == nil }.map { incoming[$0]! }
+
+            // A key without an ID holds the ticker, which a later export can rewrite. A new such row
+            // that matches, ticker and name aside, a saved event no statement here still keys the old
+            // way, or a row only another statement holds, is the same row: refused, never saved twice.
+            // Rows alike in one statement are different rows (two dividends, say).
+            let incomingKeys = Set(order)
+            let savedByPrint = Dictionary(saved.filter { !incomingKeys.contains($0.importKey) }.map { (Print($0), $0.importKey) }) {
+                first, _ in first
+            }
+            let idless = Dictionary(grouping: fresh.filter { $0.id == nil }, by: Print.init)
+            var rekeyed = Set<String>()
+            for (print, rows) in idless {
+                for row in rows {
+                    if let old = savedByPrint[print] { rekeyed.insert("\(row.importKey) is \(old)") }
+                    for other in rows where files[other.importKey]!.isDisjoint(with: files[row.importKey]!)
+                        && files[other.importKey]!.min()! < files[row.importKey]!.min()! {
+                        rekeyed.insert("\(row.importKey) is \(other.importKey)")
+                    }
+                }
+            }
+            guard rekeyed.isEmpty else { throw ImportError.rekeyedRows(rekeyed.sorted()) }
 
             let unsupported = fresh.filter { $0.kind == .conversion && $0.currency != eur && $0.counterCurrency != eur }
             guard unsupported.isEmpty else { throw ImportError.unsupportedConversions(unsupported.map(\.importKey)) }
@@ -363,6 +389,19 @@ extension CoreLogic {
                 (kind, occurredAt, ticker, units, amount, currency) = (e.kind, e.occurredAt, e.ticker, e.units, e.amount, e.currency)
                 (counterAmount, counterCurrency, fee, feeCurrency) = (e.counterAmount, e.counterCurrency, e.fee, e.feeCurrency)
                 (withholdingTax, withholdingCurrency) = (e.withholdingTax, e.withholdingCurrency)
+            }
+        }
+
+        // A row less its ticker and name, which a later export can rewrite.
+        private struct Print: Hashable {
+            let kind: String, occurredAt: Date, currency: String, amount: Decimal, units: Decimal?
+
+            init(_ r: Trading212CSV.Row) {
+                (kind, occurredAt, currency, amount, units) = (r.kind.rawValue, r.occurredAt, r.currency, r.amount, r.units)
+            }
+
+            init(_ e: BrokerEvent) {
+                (kind, occurredAt, currency, amount, units) = (e.kind, e.occurredAt, e.currency, e.amount, e.units)
             }
         }
 

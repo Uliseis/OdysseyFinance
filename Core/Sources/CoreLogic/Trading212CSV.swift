@@ -13,6 +13,8 @@ extension CoreLogic {
             public let action: String
             public let kind: BrokerEventKind
             public let occurredAt: Date
+            // Trading 212's ID; dividends and ADR fees have none.
+            public let id: String?
             // t212:v1:<ID>, or for a row without one t212:v1:<kind>:<time>:<ticker>:<units>:<currency><amount>#<n>,
             // n numbering identical rows in the file.
             public let importKey: String
@@ -143,8 +145,9 @@ extension CoreLogic {
                     fee = (charged, feeCurrency)
                 }
 
+                let id = r.text("ID")
                 let importKey: String
-                if let id = r.text("ID") {
+                if let id {
                     guard ids.insert(id).inserted else { throw ParseError.duplicateId(line: r.line, id) }
                     importKey = "t212:v1:\(id)"
                 } else {
@@ -154,7 +157,7 @@ extension CoreLogic {
                     importKey = "\(base)#\(identical[base]!)"
                 }
                 rows.append(Row(
-                    line: r.line, action: action, kind: kind, occurredAt: time, importKey: importKey, ticker: ticker,
+                    line: r.line, action: action, kind: kind, occurredAt: time, id: id, importKey: importKey, ticker: ticker,
                     isin: r.text("ISIN"), name: r.text("Name"), units: units, amount: amount, currency: currency,
                     counterAmount: counter?.amount, counterCurrency: counter?.currency, fee: fee?.amount,
                     feeCurrency: fee?.currency, withholdingTax: withholding?.amount,
