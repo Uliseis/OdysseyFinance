@@ -626,6 +626,8 @@ public enum BridgeExecutor {
                 return "\(account) isn't an investment account"
             case .archived:
                 return "\(account) is archived"
+            case .trading212Account:
+                return "\(account) is valued from Trading 212; its history comes from Trading 212's statements (importTrading212Statements)"
             case .heldWithoutOrders(let isins):
                 return "the orders export is incomplete: \(list(isins)) held today with no done order in it and none saved"
             case .unreadableFunds(let noReading, let ambiguous):
