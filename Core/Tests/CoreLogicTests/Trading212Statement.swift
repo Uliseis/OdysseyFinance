@@ -57,7 +57,7 @@ enum Trading212Statement {
                              "Currency conversion to amount": "216.00", "Currency (Currency conversion to amount)": "USD",
                              "Currency conversion fee": "-0.32", "Currency (Currency conversion fee)": "USD"]
     static let buyUsd: Row = ["Action": "Limit buy", "time": "2030-01-04 15:00:00", "ISIN": isinB, "Ticker": "ZZB",
-                              "Name": "Example B Inc", "ID": "EOF0000000002", "No. of shares": "1.0000000000",
+                              "Name": "Example B Holdings", "ID": "EOF0000000002", "No. of shares": "1.0000000000",
                               "Price / share": "100.00", "Currency (Price / share)": "USD", "Exchange rate": "1.0",
                               "Total": "100.00", "Currency (Total)": "USD"]
     static let interestUsd: Row = ["Action": "Interest on cash", "time": "2030-01-05 03:00:00", "Notes": "Interest on cash",

@@ -96,13 +96,22 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertEqual(dividend.withholdingTax, d("0.15"))
         XCTAssertEqual(dividend.withholdingCurrency, "USD")
         XCTAssertEqual(dividend.instrumentKey, "ZZA")
-        // A fee's ticker can be a company name: kept as reported, never a position key.
+        // A fee's ticker can be a company name: kept as reported, keyed to the instrument of that name.
         let fee = try XCTUnwrap(saved.first { $0.kind == "fee" })
         XCTAssertEqual(fee.ticker, "Example B Holdings")
-        XCTAssertNil(fee.instrumentKey)
+        XCTAssertEqual(fee.instrumentKey, "ZZB")
+        XCTAssertEqual(fee.currency, "EUR")
         XCTAssertEqual(fee.amountEur, d("-0.02"))
+        XCTAssertNil(fee.fxRateUsed)
         let split = try event(ctx, "t212:v1:EOF0000000004")
         XCTAssertEqual(split.kind, "splitOpen")
+        XCTAssertEqual(split.instrumentKey, "ZZA")
+        XCTAssertEqual(split.units, 25)
+        XCTAssertEqual(split.currency, "EUR")
+        XCTAssertEqual(try event(ctx, "t212:v1:EOF0000000005").units, 10)
+        // Every event in a foreign wallet carries its EUR amount and rate; euro ones their amount.
+        XCTAssertTrue(saved.filter { $0.currency != "EUR" }.allSatisfy { $0.amountEur != nil && $0.fxRateUsed != nil })
+        XCTAssertTrue(saved.filter { $0.currency == "EUR" }.allSatisfy { $0.amountEur == $0.amount })
         XCTAssertEqual(split.amount, 0)
         XCTAssertEqual(split.amountEur, 0)
     }
@@ -156,6 +165,31 @@ final class BrokerEventImportTests: XCTestCase {
         let usd = try XCTUnwrap(s.wallets.first { $0.currency == "USD" })
         XCTAssertEqual(usd.lowest, d("115.68") - 200)
         XCTAssertEqual(usd.lowestAt, CoreLogic.Trading212CSV.parseTime("2030-01-06 10:00:00"))
+    }
+
+    // Newer files print the ticker and ISIN on an ADR fee; older ones only the company name.
+    func test_anADRFee_isKeyedByItsTicker_elseItsISIN_elseItsInstrumentsName_elseAsPrinted() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        func fee(_ id: String, ticker: String, isin: String = "") -> Trading212Statement.Row {
+            S.adrFee.merging(["time": "2030-01-2\(id) 12:00:00", "Ticker": ticker, "ISIN": isin]) { $1 }
+        }
+        var renamed = S.buyEur
+        renamed["ID"] = "EOF0000000077"
+        renamed["Ticker"] = "ZZC"
+        renamed["ISIN"] = "ZZ00000000C3"
+        renamed["Name"] = "Example B Holdings"
+        // ZZB is the only instrument named Example B Holdings until ZZC takes the name too.
+        try B.importStatements(csvs: [S.csv(S.newer, [S.buyUsd, fee("1", ticker: "Example B Holdings")])],
+                               ecbRates: rates, into: account, in: ctx, now: now)
+        try B.importStatements(
+            csvs: [S.csv(S.newer, [fee("2", ticker: "ZZB", isin: S.isinB), fee("3", ticker: "Other name", isin: S.isinB),
+                                   fee("4", ticker: "Example B Holdings"), renamed, fee("5", ticker: "Example B Holdings"),
+                                   fee("6", ticker: "Unknown Co")])],
+            ecbRates: rates, into: account, in: ctx, now: now)
+        let keys = try events(ctx).filter { $0.kind == "fee" }.map { $0.instrumentKey ?? "nil" }
+        XCTAssertEqual(keys, ["ZZB", "ZZB", "ZZB", "Example B Holdings", "Example B Holdings", "Unknown Co"],
+                       "a name two instruments share, or none has, keys the fee by the name as printed")
     }
 
     // MARK: - Idempotency
