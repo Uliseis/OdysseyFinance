@@ -145,6 +145,22 @@ struct BridgeFixture {
             ctx.insert(FundTrade(account: broker, isin: isin, tradeDate: day, side: side, units: units, amountEur: amount,
                                  switchGroupId: group, importKey: "fixture:\(isin):\(side.rawValue)"))
         }
+        // Broker events: one with every field (ten-decimal units), one with every optional nil.
+        // Nothing reads them yet.
+        ctx.insert(BrokerEvent(
+            id: CoreLogic.BrokerEvents.recordId(accountId: broker.id, importKey: "fixture:conversion"),
+            account: broker, kind: BrokerEventKind.conversion.rawValue,
+            occurredAt: Self.utcDay(2030, 2, 1).addingTimeInterval(52_215),
+            instrumentKey: "ZZZ", ticker: "ZZZ_US_EQ", isin: "ZZ0000000C00", name: "Example Corp",
+            units: Decimal(string: "0.1234567891"), amount: -100, currency: "EUR", amountEur: -100,
+            fxRateUsed: Decimal(string: "1.08"), counterAmount: Decimal(string: "107.84"), counterCurrency: "USD",
+            fee: Decimal(string: "-0.16"), feeCurrency: "USD",
+            withholdingTax: Decimal(string: "0.15"), withholdingCurrency: "USD",
+            source: "statement", importKey: "fixture:conversion"))
+        ctx.insert(BrokerEvent(
+            id: CoreLogic.BrokerEvents.recordId(accountId: broker.id, importKey: "fixture:split"),
+            account: broker, kind: BrokerEventKind.splitOpen.rawValue, occurredAt: Self.utcDay(2030, 2, 2),
+            amount: 0, currency: "EUR", source: "api", importKey: "fixture:split"))
         ctx.insert(SyncRun(connector: .enablebanking, connection: connection, startedAt: Self.day(0),
                            finishedAt: Self.day(0), status: .ok, insertedTransactions: 3, error: "partial",
                            rawJSON: Data(#"{"note":"run"}"#.utf8)))

@@ -104,6 +104,16 @@ public final class BridgeReplica {
                 switchGroupId: t.switchGroupId, importKey: t.importKey, createdAt: t.createdAt, updatedAt: t.updatedAt))
             m.account = t.accountId.flatMap { accounts[$0] }
         }
+        for e in s.brokerEvents ?? [] {
+            let m = inserted(BrokerEvent(
+                id: e.id, kind: e.kind, occurredAt: e.occurredAt, instrumentKey: e.instrumentKey, ticker: e.ticker,
+                isin: e.isin, name: e.name, units: e.units, amount: e.amount, currency: e.currency,
+                amountEur: e.amountEur, fxRateUsed: e.fxRateUsed, counterAmount: e.counterAmount,
+                counterCurrency: e.counterCurrency, fee: e.fee, feeCurrency: e.feeCurrency,
+                withholdingTax: e.withholdingTax, withholdingCurrency: e.withholdingCurrency,
+                source: e.source, importKey: e.importKey, createdAt: e.createdAt, updatedAt: e.updatedAt))
+            m.account = e.accountId.flatMap { accounts[$0] }
+        }
         for r in s.syncRuns {
             let m = inserted(SyncRun(
                 id: r.id, connector: r.connector, startedAt: r.startedAt, finishedAt: r.finishedAt,

@@ -17,8 +17,31 @@ final class BridgeSnapshotTests: XCTestCase {
         XCTAssertEqual(original.fundTrades?.count, 3)
         XCTAssertEqual(original.fundTrades?.filter { $0.switchGroupId != nil }.count, 2)
         XCTAssertEqual(original.accounts.first { $0.id == f.broker.id }?.brokerCashAnchorEur, 250)
+        XCTAssertEqual(original.brokerEvents?.count, 2)
+        XCTAssertTrue(original.brokerEvents?.allSatisfy { $0.accountId == f.broker.id } ?? false)
         let replica = try BridgeReplica(original)
         XCTAssertEqual(try export(replica.context, redact: false).normalized(), original.normalized())
+    }
+
+    func test_brokerEvents_keepTenDecimalUnitsThroughJSONAndReplica() throws {
+        let f = try BridgeFixture()
+        let data = try BridgeCoding.encoder().encode(export(f.ctx, redact: true))
+        let decoded = try BridgeCoding.decoder().decode(BridgeSnapshot.self, from: data)
+        let replica = try BridgeReplica(decoded)
+        let units = try replica.context.fetch(FetchDescriptor<BrokerEvent>()).compactMap(\.units)
+        XCTAssertEqual(units, [Decimal(string: "0.1234567891")!])
+    }
+
+    func test_snapshotWithoutBrokerEvents_stillDecodes_andLoadsNone() throws {
+        let f = try BridgeFixture()
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: BridgeCoding.encoder().encode(export(f.ctx, redact: true))) as? [String: Any])
+        XCTAssertNotNil(json["brokerEvents"])
+        json["brokerEvents"] = nil
+        let old = try BridgeCoding.decoder().decode(BridgeSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(old.brokerEvents)
+        XCTAssertEqual(old.fundTrades?.count, 3)
+        XCTAssertEqual(try BridgeReplica(old).context.fetchCount(FetchDescriptor<BrokerEvent>()), 0)
     }
 
     func test_snapshotWithoutFundTrades_stillDecodes_andLoadsNone() throws {
