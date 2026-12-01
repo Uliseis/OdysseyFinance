@@ -23,6 +23,7 @@ struct AccountsView: View {
     @State private var editingAccount: AccountEdit?
     @State private var anchoringAccount: Account?
     @State private var interestAccount: Account?
+    @State private var path = NavigationPath()
 
     // Cached current-space layout: non-archived accounts grouped by AccountGroup
     // (sortOrder), nil ⇒ Other. Built in rebuild() so grouping runs only on input or
@@ -34,7 +35,7 @@ struct AccountsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 Section {
                     AccountsSummaryHeader(total: spaceTotal, accountCount: accountCount)
@@ -54,6 +55,7 @@ struct AccountsView: View {
             .scrollEdgeEffectStyle(.soft, for: .all)
             .refreshable { reload() }
             .navigationDestination(for: Account.self) { AccountDetailView(account: $0) }
+            .navigationDestination(for: FundRoute.self) { FundDetailView(route: $0) }
             .navigationTitle("Accounts")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { SpacePicker() }
@@ -88,6 +90,16 @@ struct AccountsView: View {
             if UITestHooks.presentSheet == "anchor",
                let first = accounts.first(where: { !$0.archived }) {
                 anchoringAccount = first
+            }
+            // The first account holding funds, then its first held fund, through this tab's stack.
+            if UITestHooks.presentSheet == "fund-accounts", path.isEmpty {
+                for account in accounts where !account.archived {
+                    guard let holdings = FundHoldings.load(for: account, in: ctx),
+                          let fund = holdings.held.first else { continue }
+                    path.append(account)
+                    path.append(holdings.route(fund))
+                    break
+                }
             }
             #endif
         }

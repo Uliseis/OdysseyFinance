@@ -21,6 +21,22 @@ struct InvestmentAccountView: View {
     private var accountIsLive: Bool { account.modelContext != nil && !account.isDeleted }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list
+                .task {
+                    reload()
+                    #if DEBUG
+                    if UITestHooks.presentSheet == "valuation" { valuing = true }
+                    if let target = UITestHooks.scrollTo {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        proxy.scrollTo(target, anchor: .top)
+                    }
+                    #endif
+                }
+        }
+    }
+
+    private var list: some View {
         List {
             if let vm {
                 Section {
@@ -48,7 +64,7 @@ struct InvestmentAccountView: View {
                 }
             }
             if let funds {
-                FundsSection(holdings: funds, onImport: nil)
+                FundsSection(holdings: funds, onImport: nil).id("funds")
             }
             if accountIsLive {
                 Section {
@@ -65,6 +81,7 @@ struct InvestmentAccountView: View {
         .navigationTitle(accountIsLive ? account.displayName : "")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: Account.self) { AccountDetailView(account: $0) }
+        .navigationDestination(for: FundRoute.self) { FundDetailView(route: $0) }
         .toolbar {
             if accountIsLive {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -75,12 +92,6 @@ struct InvestmentAccountView: View {
             }
         }
         .sheet(isPresented: $valuing) { RecordValuationView(account: account) }
-        .task {
-            reload()
-            #if DEBUG
-            if UITestHooks.presentSheet == "valuation" { valuing = true }
-            #endif
-        }
         .onChange(of: period) { reload() }
         .reloadOnModelChange { reload() }
     }

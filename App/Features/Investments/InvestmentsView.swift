@@ -111,6 +111,17 @@ struct InvestmentsView: View {
                let id = vm?.rows.first?.id, path.isEmpty {
                 path.append(id)
             }
+            // The first account holding funds, then its first held or sold fund.
+            if let hook = UITestHooks.presentSheet, ["fund", "fund-sold"].contains(hook), path.isEmpty {
+                for row in vm?.rows ?? [] {
+                    guard let account = account(for: row.id),
+                          let holdings = FundHoldings.load(for: account, in: ctx),
+                          let fund = hook == "fund" ? holdings.held.first : holdings.sold.first else { continue }
+                    path.append(row.id)
+                    path.append(holdings.route(fund))
+                    break
+                }
+            }
             #endif
         }
         .onChange(of: currentSpaceId) { reload() }
