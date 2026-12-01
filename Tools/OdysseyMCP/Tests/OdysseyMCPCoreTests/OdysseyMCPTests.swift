@@ -437,6 +437,116 @@ final class OdysseyMCPTests: XCTestCase {
         XCTAssertTrue(errorText(missing).contains("Can't read the orders export at /nonexistent.csv"))
     }
 
+    // MARK: - Trading 212
+
+    private func writeTrading212Snapshot() throws -> UUID {
+        let schema = Schema(CoreModelSchema.allTypes)
+        let ctx = ModelContext(try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]))
+        let group = AccountGroup(name: "Investments", kind: .investment)
+        ctx.insert(group)
+        let account = Account(group: group, externalId: "t212", type: .broker, institution: "Example", name: "Stocks",
+                              currency: "EUR", liveValueSource: "t212")
+        ctx.insert(account)
+        try ctx.save()
+        let snapshot = try BridgeExport.make(in: ctx, appState: .init(), redact: true, now: Self.now)
+        try BridgeCoding.encoder().encode(snapshot).write(to: dir.appending(path: "snapshot.json"))
+        return account.id
+    }
+
+    private let t212Header = "Action,Time (UTC),ISIN,Ticker,Name,Notes,ID,No. of shares,Price / share,Currency (Price / share),"
+        + "Exchange rate,Result,Currency (Result),Total,Currency (Total),Total (Account CCY),Currency conversion from amount,"
+        + "Currency (Currency conversion from amount),Currency conversion to amount,Currency (Currency conversion to amount),"
+        + "Currency conversion fee,Currency (Currency conversion fee),Record Date"
+    private let t212Deposit = "Deposit,2030-01-02 09:00:00+00:00,,,,,00000000-aaaa-4000-8000-000000000001,,,,,,,500.00,EUR,,,,,,,,"
+    private let t212Buy = "Market buy,2030-01-03 14:30:15+00:00,ZZ00000000A1,ZZA,Example A Corp,,EOF0000000001,2.0000000000,"
+        + "50.00,EUR,1.00,,,100.00,EUR,,,,,,,,"
+    // A Friday conversion and Saturday interest in the USD wallet.
+    private let t212ToUsd = "Currency conversion,2030-01-04 10:00:00+00:00,,,,100.00 EUR -> 108.00 USD,AB12CD3,,,,,,,0.00,USD,,"
+        + "100.00,EUR,108.00,USD,0.00,USD,"
+    private let t212Interest = "Interest on cash,2030-01-05 03:00:00+00:00,,,,,00000000-bbbb-4000-8000-000000000002,,,,,,,2.16,USD,,,,,,,,"
+
+    // The ECB's history file: newest day first, no weekends. Invented rates.
+    private let ecbXml = """
+        <?xml version="1.0" encoding="UTF-8"?><gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" \
+        xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref"><gesmes:subject>Reference rates</gesmes:subject>\
+        <Cube><Cube time="2030-01-07"><Cube currency="USD" rate="1.2"/></Cube>\
+        <Cube time="2030-01-04"><Cube currency="USD" rate="1.08"/><Cube currency="GBP" rate="0.85"/></Cube>\
+        <Cube time="2030-01-03"><Cube currency="USD" rate="1.1"/></Cube></Cube></gesmes:Envelope>
+        """
+
+    private func writeStatements() throws -> (first: URL, second: URL) {
+        let first = dir.appending(path: "t212-a.csv"), second = dir.appending(path: "t212-b.csv")
+        try [t212Header, t212Deposit, t212Buy].joined(separator: "\n").write(to: first, atomically: true, encoding: .utf8)
+        try [t212Header, t212Buy, t212ToUsd, t212Interest].joined(separator: "\n")
+            .write(to: second, atomically: true, encoding: .utf8)
+        return (first, second)
+    }
+
+    private func proposeT212(_ c: ToolCatalog, _ account: UUID, _ paths: [URL], extra: [String: Value] = [:]) async
+        -> CallTool.Result {
+        await c.call("propose_changes", [
+            "summary": "Import the Trading 212 history",
+            "ops": [.object(["op": "importTrading212Statements", "accountId": .string(account.uuidString),
+                             "csvPaths": .array(paths.map { .string($0.path) })].merging(extra) { $1 })]])
+    }
+
+    func test_trading212StatementsOnTheMac_travelWithTheECBRatesTheyNeed() async throws {
+        let account = try writeTrading212Snapshot()
+        let files = try writeStatements()
+        let ecb = dir.appending(path: "eurofxref-hist.xml")
+        try ecbXml.write(to: ecb, atomically: true, encoding: .utf8)
+        let c = catalog()
+
+        let out = try json(await proposeT212(c, account, [files.first, files.second], extra: ["ecbXmlPath": .string(ecb.path)]))
+        let op = try XCTUnwrap((out["ops"] as? [[String: Any]])?.first)
+        XCTAssertEqual(op["status"] as? String, "applied", "\(op)")
+        let message = try XCTUnwrap(op["message"] as? String)
+        XCTAssertTrue(message.hasPrefix("4 statement rows: 4 new, 0 already saved"), message)
+        XCTAssertTrue(message.contains("USD 110.16, never negative"), message)
+        XCTAssertTrue(message.contains("ECB rates: 2 used, 2030-01-04 to 2030-01-05"), message)
+        // Saturday takes Friday's rate: 2.16 ÷ 1.08.
+        let changes = try XCTUnwrap(op["changes"] as? [[String: Any]])
+        XCTAssertEqual(changes.first { ($0["label"] as? String) == "2030-01-05 · interest" }?["after"] as? String, "2.16 USD = 2 EUR")
+        XCTAssertEqual(out["undoable"] as? Bool, true)
+
+        // The rates ride in the batch, so the phone values each row as the preview did.
+        let draftId = try XCTUnwrap(out["draftId"] as? String)
+        let submitted = try json(await c.call("submit_changes", ["draftId": .string(draftId)]))
+        let batchId = try XCTUnwrap(submitted["batchId"] as? String)
+        let envelope = try BridgeCoding.decoder().decode(
+            BridgeEnvelope.self, from: Data(contentsOf: dir.appending(path: "inbox/\(batchId).json")))
+        let batch = try BridgeSigning.open(envelope, trusted: [BridgeSigning.keyId(key.publicKey): key.publicKey]).batch
+        guard case .importTrading212Statements(_, let csvs, let rates)? = batch.ops.first else { return XCTFail("\(batch.ops)") }
+        XCTAssertEqual(csvs.count, 2)
+        XCTAssertEqual(rates, [.init(day: "2030-01-04", currency: "USD", rate: Decimal(string: "1.08")!),
+                               .init(day: "2030-01-05", currency: "USD", rate: Decimal(string: "1.08")!)])
+    }
+
+    func test_trading212Rates_areFetchedOnlyWhenAForeignWalletNeedsThem() async throws {
+        let account = try writeTrading212Snapshot()
+        let files = try writeStatements()
+        // Euros only: nothing is fetched, though the default fetcher would fail.
+        let eurOnly = try json(await proposeT212(catalog(), account, [files.first]))
+        XCTAssertEqual((eurOnly["ops"] as? [[String: Any]])?.first?["status"] as? String, "applied")
+
+        let xml = ecbXml
+        let fetched = try json(await proposeT212(catalog(ecbRates: { FX.parseEcbXml(xml) }), account, [files.second]))
+        let op = try XCTUnwrap((fetched["ops"] as? [[String: Any]])?.first)
+        XCTAssertEqual(op["status"] as? String, "applied", "\(op)")
+
+        let unreachable = catalog(ecbRates: { throw URLError(.notConnectedToInternet) })
+        let offline = errorText(await proposeT212(unreachable, account, [files.second]))
+        XCTAssertTrue(offline.contains("Couldn't fetch the ECB") && offline.contains("ecbXmlPath"), offline)
+
+        let byHand = errorText(await proposeT212(catalog(), account, [files.second], extra: [
+            "ecbRates": [["day": "2030-01-04", "currency": "USD", "rate": 1]]]))
+        XCTAssertEqual(byHand, "ecbRates are the server's to fill from the ECB; leave them out")
+
+        let missing = errorText(await proposeT212(catalog(), account, [dir.appending(path: "nonexistent.csv")]))
+        XCTAssertTrue(missing.contains("Can't read the Trading 212 statement"), missing)
+    }
+
     func test_investmentSettingsCanBeProposed_andUndone() async throws {
         let ids = try writeFundSnapshot()
         let account = Value.string(ids.funds.uuidString)

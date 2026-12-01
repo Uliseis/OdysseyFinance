@@ -139,7 +139,7 @@ public final class ToolCatalog {
 
     public func call(_ name: String, _ arguments: [String: Value]) async -> CallTool.Result {
         do {
-            if let result = try changeTool(name, arguments) { return result }
+            if let result = try await changeTool(name, arguments) { return result }
             if name == "snapshot_age" { return try snapshotAge() }
             let replica = try store.replica()
             let args = try Arguments(arguments)
