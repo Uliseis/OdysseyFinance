@@ -2,6 +2,7 @@ import Foundation
 import MCP
 import CryptoKit
 import CoreBridge
+import CoreLogic
 
 // The write path: Claude drafts a batch, the server previews it on a fresh replica with the
 // app's own CoreLogic, and only a submitted draft reaches the phone, signed with this Mac's key.
@@ -54,12 +55,23 @@ extension ToolCatalog {
             from: "funds" = the phone values its fund positions from fund prices (EODHD), "t212" = the Trading 212 \
             account, null = typed valuations only. Anything else is refused; crypto sources need a quantity, so \
             they and accounts that track one are changed on the phone)
+            - importTrading212Statements {accountId, csvPaths: [Trading 212 transaction-history CSVs on this Mac] or \
+            csvs, ecbXmlPath?} (a Trading 212 account's history as broker events, into an investment account whose \
+            live source is "t212" and that holds no fund trades. Pass every statement, overlapping or not: rows are \
+            joined by their ID, or their content when they have none, so rows already saved are skipped, and a row \
+            that differs from the one saved refuses the whole import. Rows in a USD wallet are valued at the ECB \
+            reference rate of their day (the last published on or before it): the server fetches the ECB's history, \
+            or reads ecbXmlPath (the ECB's eurofxref-hist.xml), and embeds the rates. Returns of capital and actions \
+            the app doesn't know are refused by name. The preview gives new and saved rows per kind, units per \
+            instrument, each wallet and whether it ever went below zero, whether units ever go below zero, whether \
+            each split closes the units held, tickers with more than one ISIN, the statements' net paid in against \
+            the account's cost basis, and the rates used. Never auto-applied)
             categorize marks rows as set by hand, so rules never refile them later. For a merchant that recurs, \
             prefer createRule plus applyRules; keep categorize for one-off rows.
             Categories are referenced by name, records by id from the read tools.
             Undo: categorize, createCategory, createRule, applyRules, recordValuation, createTransaction, \
             mirrorTransfer, archiveAccount (undoable unless it unpairs transfers), importFundOrders, \
-            setBrokerCashAnchor, setCostBasisOpening, \
+            importTrading212Statements, setBrokerCashAnchor, setCostBasisOpening, \
             setLiveSource and the two requests can be undone from the phone. Everything else can't, and one such op takes Undo away from its whole batch, so \
             send those in a batch of their own. The preview's "undoable" says which you have.
             """,
@@ -76,7 +88,7 @@ extension ToolCatalog {
                                 "importStatement", "deleteTransactions", "adoptFeed", "undoPensionSplit", "createRoute",
                                 "updateRoute", "deleteRoute", "requestBankSync", "requestReconnect", "createTransaction",
                                 "mirrorTransfer", "createSharedGroupFromCredit", "archiveAccount", "importFundOrders",
-                                "setBrokerCashAnchor", "setCostBasisOpening", "setLiveSource"]]),
+                                "setBrokerCashAnchor", "setCostBasisOpening", "setLiveSource", "importTrading212Statements"]]),
                             "txIds": .object(["type": "array", "items": ["type": "string", "format": "uuid"]]),
                             "txId": uuid("Transaction id."), "category": string("Category name."),
                             "name": string("New category name."), "kind": string("Category kind."),
@@ -114,6 +126,11 @@ extension ToolCatalog {
                             "at": date("Day the anchor or opening refers to (YYYY-MM-DD); required with amountEur."),
                             "source": .object(["type": ["string", "null"], "enum": [.string("funds"), .string("t212"), .null],
                                                "description": "Live value source, or null for typed valuations."]),
+                            "csvPaths": .object(["type": "array", "items": ["type": "string"],
+                                                 "description": "Trading 212 statements on this Mac; the server reads them."]),
+                            "csvs": .object(["type": "array", "items": ["type": "string"],
+                                             "description": "Trading 212 statement texts, when there are no files."]),
+                            "ecbXmlPath": string("The ECB's eurofxref-hist.xml on this Mac, instead of fetching it."),
                         ]),
                     ])]),
                 ]),
@@ -147,9 +164,9 @@ extension ToolCatalog {
              annotations: .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false)),
     ]
 
-    func changeTool(_ name: String, _ arguments: [String: Value]) throws -> CallTool.Result? {
+    func changeTool(_ name: String, _ arguments: [String: Value]) async throws -> CallTool.Result? {
         switch name {
-        case "propose_changes": return try propose(Arguments(arguments))
+        case "propose_changes": return try await propose(Arguments(arguments))
         case "submit_changes": return try submit(Arguments(arguments))
         case "change_status": return try status(Arguments(arguments))
         case "withdraw_changes": return try withdraw(Arguments(arguments))
@@ -158,11 +175,11 @@ extension ToolCatalog {
         }
     }
 
-    private func propose(_ args: Arguments) throws -> CallTool.Result {
+    private func propose(_ args: Arguments) async throws -> CallTool.Result {
         guard let summary = args.string("summary")?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty else {
             throw ArgumentError("summary is required: what the batch does and why, for the review sheet")
         }
-        let ops = try Self.inlineFiles(args).decode([BridgeOp].self, key: "ops")
+        let ops = try await embedEcbRates(Self.inlineFiles(args)).decode([BridgeOp].self, key: "ops")
         guard !ops.isEmpty else { throw ArgumentError("ops is empty") }
         if let op = ops.first(where: \.isUndoOnly) { throw ArgumentError("\(op.name) isn't available to Claude") }
 
@@ -237,8 +254,11 @@ extension ToolCatalog {
     // Exports travel inside the batch; Claude names the file and the server reads it.
     static let fileFields = [("csvPath", "csv", "statement"), ("ordersCsvPath", "ordersCsv", "orders export"),
                              ("movementsCsvPath", "movementsCsv", "cash-movements export")]
+    static let fileListFields = [("csvPaths", "csvs", "Trading 212 statement")]
     // Far above any real export: a bigger file is the wrong one, and would ride in the batch.
     static let maxFileBytes = 2 * 1024 * 1024
+    // The ECB's full history is about 8 MB; it is read here and never rides in the batch.
+    static let maxEcbXmlBytes = 64 * 1024 * 1024
 
     static func inlineFiles(_ args: Arguments) throws -> Arguments {
         guard case .array(let ops)? = args.raw["ops"] else { return args }
@@ -250,21 +270,72 @@ extension ToolCatalog {
                 fields[textKey] = .string(try readExport(path, what))
                 fields[pathKey] = nil
             }
+            for (pathKey, textKey, what) in fileListFields {
+                guard case .array(let paths)? = fields[pathKey] else { continue }
+                fields[textKey] = .array(try paths.map { path in
+                    guard case .string(let path) = path else { throw ArgumentError("\(pathKey) holds file paths") }
+                    return .string(try readExport(path, what))
+                })
+                fields[pathKey] = nil
+            }
             return .object(fields)
         })
         return try Arguments(raw)
     }
 
+    // A Trading 212 import carries the ECB rate of every day its new USD-wallet rows need,
+    // picked here once, so the preview and the phone value each row the same (D21). Statements
+    // that can't be read go through as they are, for the preview to say why.
+    func embedEcbRates(_ args: Arguments) async throws -> Arguments {
+        guard case .array(let ops)? = args.raw["ops"] else { return args }
+        var published: [EcbRate]?
+        var embedded: [Value] = []
+        for op in ops {
+            guard case .object(var fields) = op, fields["op"]?.stringValue == "importTrading212Statements" else {
+                embedded.append(op)
+                continue
+            }
+            guard fields["ecbRates"] == nil else { throw ArgumentError("ecbRates are the server's to fill from the ECB; leave them out") }
+            let xmlPath = fields["ecbXmlPath"]?.stringValue
+            fields["ecbXmlPath"] = nil
+            let csvs = fields["csvs"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            if let needs = try? CoreLogic.BrokerEvents.ratesNeeded(csvs: csvs), !needs.isEmpty {
+                if published == nil { published = try await loadEcbRates(xmlPath: xmlPath) }
+                let rates = CoreLogic.BrokerEvents.dayRates(for: needs, from: published ?? [])
+                fields["ecbRates"] = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(rates))
+            }
+            embedded.append(.object(fields))
+        }
+        var raw = args.raw
+        raw["ops"] = .array(embedded)
+        return try Arguments(raw)
+    }
+
+    private func loadEcbRates(xmlPath: String?) async throws -> [EcbRate] {
+        if let xmlPath {
+            let rates = FX.parseEcbXml(try Self.readExport(xmlPath, "ECB rates file", maxBytes: Self.maxEcbXmlBytes))
+            guard !rates.isEmpty else { throw ArgumentError("The ECB rates file at \(xmlPath) has no rates in it") }
+            return rates
+        }
+        do {
+            return try await ecbRates()
+        } catch {
+            throw ArgumentError("Couldn't fetch the ECB's reference rates (\(error)). Try again, or download "
+                + "\(FX.ecbFullURL.absoluteString) and pass its path as ecbXmlPath")
+        }
+    }
+
     // Reads at most one byte past the cap, whatever size the file claims.
-    private static func readExport(_ path: String, _ what: String) throws -> String {
+    private static func readExport(_ path: String, _ what: String, maxBytes: Int = maxFileBytes) throws -> String {
         let unreadable = ArgumentError("Can't read the \(what) at \(path)")
         guard let handle = try? FileHandle(forReadingFrom: URL(filePath: (path as NSString).expandingTildeInPath)) else {
             throw unreadable
         }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: maxFileBytes + 1) ?? Data() else { throw unreadable }
-        guard data.count <= maxFileBytes else {
-            throw ArgumentError("The \(what) at \(path) is over 2 MB: check it's the right file, or export a shorter period")
+        guard let data = try? handle.read(upToCount: maxBytes + 1) ?? Data() else { throw unreadable }
+        guard data.count <= maxBytes else {
+            throw ArgumentError("The \(what) at \(path) is over \(maxBytes / 1024 / 1024) MB: check it's the right file, "
+                + "or export a shorter period")
         }
         guard let text = String(data: data, encoding: .utf8) else { throw unreadable }
         return text
