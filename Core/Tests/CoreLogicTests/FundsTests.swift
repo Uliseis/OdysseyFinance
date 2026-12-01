@@ -448,6 +448,59 @@ final class FundsTests: XCTestCase {
         ])
     }
 
+    // MARK: - Annual return
+
+    private func rate(_ r: CoreLogic.Investments.AnnualReturn?) throws -> Double {
+        NSDecimalNumber(decimal: try XCTUnwrap(r).ratePerYear).doubleValue
+    }
+
+    func testAFundsAnnualReturnTreatsBuysAsMoneyInAndItsValueAsMoneyOut() throws {
+        let r = F.annualReturn(isin: a, trades: [trade(a, 0, .buy, "100", "1000")], valueEur: 1100, now: day(365))
+        XCTAssertEqual(try rate(r), 0.10, accuracy: 1e-6)
+        XCTAssertEqual(r?.since, day(0))
+
+        let loss = F.annualReturn(isin: a, trades: [trade(a, 0, .buy, "100", "1000")], valueEur: 900, now: day(365))
+        XCTAssertEqual(try rate(loss), -0.10, accuracy: 1e-6)
+    }
+
+    func testASaleIsMoneyTakenOutOnItsDay() throws {
+        // 1000 grows 10% to 1100, half is sold for 550, the rest grows 10% to 605.
+        let trades = [trade(a, 0, .buy, "100", "1000"), trade(a, 365, .sell, "50", "550")]
+        XCTAssertEqual(try rate(F.annualReturn(isin: a, trades: trades, valueEur: 605, now: day(730))), 0.10, accuracy: 1e-6)
+    }
+
+    func testASoldOutFundEndsAtItsLastSale() throws {
+        let year = [trade(a, 0, .buy, "100", "1000"), trade(a, 365, .sell, "100", "1100")]
+        let r = F.annualReturn(isin: a, trades: year, valueEur: nil, now: day(1000))
+        XCTAssertEqual(try rate(r), 0.10, accuracy: 1e-6)
+        XCTAssertEqual(r?.since, day(0))
+
+        // Held for 200 days: under a year, however long ago.
+        let short = [trade(a, 0, .buy, "100", "1000"), trade(a, 200, .sell, "100", "1050")]
+        XCTAssertNil(F.annualReturn(isin: a, trades: short, valueEur: 0, now: day(1000)))
+    }
+
+    func testASwitchCountsWithinEachFundOnly() throws {
+        // a is switched into b after a year; b grows another 10% the year after.
+        let trades = [
+            trade(a, 0, .buy, "100", "1000"),
+            trade(a, 365, .sell, "100", "1100"),
+            trade(b, 365, .buy, "50", "1100"),
+        ]
+        XCTAssertEqual(try rate(F.annualReturn(isin: a, trades: trades, valueEur: 0, now: day(730))), 0.10, accuracy: 1e-6)
+        let rb = F.annualReturn(isin: b, trades: trades, valueEur: 1210, now: day(730))
+        XCTAssertEqual(try rate(rb), 0.10, accuracy: 1e-6)
+        XCTAssertEqual(rb?.since, day(365))
+    }
+
+    func testAFundsAnnualReturnIsLeftOutUnderAYearWithoutAValueOrWithoutARate() {
+        let trades = [trade(a, 0, .buy, "100", "1000")]
+        XCTAssertNil(F.annualReturn(isin: a, trades: trades, valueEur: 1100, now: day(364)))
+        XCTAssertNil(F.annualReturn(isin: a, trades: trades, valueEur: nil, now: day(365)), "a held fund without a price")
+        XCTAssertNil(F.annualReturn(isin: a, trades: trades, valueEur: 0, now: day(365)), "no rate turns 1000 into nothing")
+        XCTAssertNil(F.annualReturn(isin: b, trades: trades, valueEur: 1100, now: day(365)))
+    }
+
     func testASeriesNeedsATradeAndAPrice() {
         let trades = [trade(a, 1, .buy, "10", "100")]
         XCTAssertEqual(F.series(isin: a, trades: trades, prices: [], through: day(5)), [])
