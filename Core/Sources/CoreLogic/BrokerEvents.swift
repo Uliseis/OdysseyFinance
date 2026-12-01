@@ -4,8 +4,12 @@ import SwiftData
 import CoreModel
 
 extension CoreLogic {
-    // A stock broker's history saved on an investment account (D20).
+    // A stock broker's history saved on an investment account (D20), imported from Trading 212's
+    // statements (D21).
     public enum BrokerEvents {
+        public static let statementSource = "statement"
+        public static let apiSource = "api"
+
         // The same row gets the same id on every device, so two devices saving it converge on
         // one CloudKit record instead of a duplicate, with no uniqueness constraint (D4). A
         // version 8 UUID from the first 16 bytes of SHA-256("BrokerEvent|<account id>|<import key>").
@@ -70,6 +74,346 @@ extension CoreLogic {
                 counterAmount: e.counterAmount, counterCurrency: e.counterCurrency, fee: e.fee,
                 feeCurrency: e.feeCurrency, feeEur: feeEur, withholdingTax: e.withholdingTax,
                 withholdingCurrency: e.withholdingCurrency, importKey: e.importKey)
+        }
+
+        // MARK: - Statement import
+
+        // An ECB reference rate for a UTC day ("yyyy-MM-dd"): units of `currency` per euro.
+        public struct DayRate: Codable, Equatable, Sendable {
+            public let day: String
+            public let currency: String
+            public let rate: Decimal
+
+            public init(day: String, currency: String, rate: Decimal) {
+                self.day = day
+                self.currency = currency
+                self.rate = rate
+            }
+        }
+
+        public struct CurrencyDay: Hashable, Comparable, Sendable {
+            public let day: String
+            public let currency: String
+
+            public init(day: String, currency: String) {
+                self.day = day
+                self.currency = currency
+            }
+
+            public static func < (a: Self, b: Self) -> Bool { (a.day, a.currency) < (b.day, b.currency) }
+        }
+
+        public struct ImportSummary: Equatable, Sendable {
+            public struct KindCount: Equatable, Sendable {
+                public let kind: BrokerEventKind
+                public let new: Int
+                public let alreadySaved: Int
+            }
+
+            public struct Units: Equatable, Sendable {
+                public let key: String
+                public let before: Decimal
+                public let after: Decimal
+            }
+
+            // `lowest` is the balance at the end of its lowest instant, `lowestAt`.
+            public struct Wallet: Equatable, Sendable {
+                public let currency: String
+                public let balance: Decimal
+                public let lowest: Decimal
+                public let lowestAt: Date?
+            }
+
+            // Kinds present in the files, in BrokerEventKind order.
+            public let counts: [KindCount]
+            public let inserted: [UUID]
+            // Units per instrument key from trades and splits, before and after the import.
+            public let units: [Units]
+            // Every wallet after the import, EUR first.
+            public let wallets: [Wallet]
+            // Instruments whose units go below zero at some instant: a buy is missing.
+            public let negativeUnits: [String]
+            // Instruments with a split close that isn't the units held then, or a leg without its pair.
+            public let splitMismatches: [String]
+            // Tickers reported with more than one ISIN, with their ISINs sorted.
+            public let isinsByTicker: [String: [String]]
+            // Deposits minus withdrawals, in EUR.
+            public let netPaidInEur: Decimal
+            // The ECB rates the new events were valued at.
+            public let ratesUsed: [CurrencyDay]
+
+            public var rows: Int { counts.reduce(0) { $0 + $1.new + $1.alreadySaved } }
+        }
+
+        public enum ImportError: Error, Equatable {
+            case notInvestmentAccount
+            case archived
+            // The account's live value source isn't Trading 212.
+            case notTrading212
+            case hasFundTrades
+            // Matching statement rows against events from the API comes with the API sync.
+            case apiEventsPresent
+            // `file` counts the statements from 1.
+            case unreadable(file: Int, Trading212CSV.ParseError)
+            // Import keys the files report with different content.
+            case conflictingRows([String])
+            // Import keys whose content differs from the event saved under that key.
+            case changedRows([String])
+            // Conversions between two currencies other than the euro.
+            case unsupportedConversions([String])
+            // "yyyy-MM-dd USD" for every rate a new event needs and the import wasn't given.
+            case missingRates([String])
+        }
+
+        // All or nothing: one error and nothing is written. The files are joined by import key,
+        // so overlapping statements and a statement imported again add only rows not saved yet.
+        // A saved row is never changed. Every new row that touches a wallet other than the euro
+        // one needs that day's rate in `ecbRates`, and its EUR amount is the amount at that rate
+        // in cents, rounded half up.
+        @MainActor @discardableResult
+        public static func importStatements(
+            csvs: [String], ecbRates: [DayRate], into account: Account, in ctx: ModelContext, now: Date = .now
+        ) throws -> ImportSummary {
+            guard account.group?.kind == .investment else { throw ImportError.notInvestmentAccount }
+            guard !account.archived else { throw ImportError.archived }
+            guard account.liveValueSource == InvestmentRefresh.trading212Source else { throw ImportError.notTrading212 }
+            let accountId = account.id
+            guard try ctx.fetchCount(FetchDescriptor<FundTrade>(predicate: #Predicate { $0.account?.id == accountId })) == 0 else {
+                throw ImportError.hasFundTrades
+            }
+            let saved = try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { $0.account?.id == accountId }))
+            guard !saved.contains(where: { $0.source == apiSource }) else { throw ImportError.apiEventsPresent }
+
+            var incoming: [String: Trading212CSV.Row] = [:]
+            var order: [String] = []
+            var conflicting = Set<String>()
+            for (i, csv) in csvs.enumerated() {
+                let rows: [Trading212CSV.Row]
+                do { rows = try Trading212CSV.parse(csv) } catch let e as Trading212CSV.ParseError {
+                    throw ImportError.unreadable(file: i + 1, e)
+                }
+                for row in rows {
+                    if let seen = incoming[row.importKey] {
+                        if Content(seen) != Content(row) { conflicting.insert(row.importKey) }
+                    } else {
+                        incoming[row.importKey] = row
+                        order.append(row.importKey)
+                    }
+                }
+            }
+            guard conflicting.isEmpty else { throw ImportError.conflictingRows(conflicting.sorted()) }
+
+            // The id is derived, and SwiftData overwrites a model inserted with an id it already
+            // holds, so an event is looked up by id too (one synced before its account, say).
+            var existing = Dictionary(saved.map { ($0.importKey, $0) }) { first, _ in first }
+            let keyById = Dictionary(order.map { (recordId(accountId: accountId, importKey: $0), $0) }) { first, _ in first }
+            let ids = Set(keyById.keys)
+            for event in try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { ids.contains($0.id) })) {
+                if let key = keyById[event.id], existing[key] == nil { existing[key] = event }
+            }
+            let changed = order.filter { key in existing[key].map { Content($0) != Content(incoming[key]!) } ?? false }
+            guard changed.isEmpty else { throw ImportError.changedRows(changed) }
+            let fresh = order.filter { existing[$0] == nil }.map { incoming[$0]! }
+
+            let unsupported = fresh.filter { $0.kind == .conversion && $0.currency != eur && $0.counterCurrency != eur }
+            guard unsupported.isEmpty else { throw ImportError.unsupportedConversions(unsupported.map(\.importKey)) }
+            let table = Dictionary(ecbRates.filter { $0.rate > 0 }.map { (CurrencyDay(day: $0.day, currency: $0.currency), $0.rate) }) { first, _ in first }
+            let needed = Set(fresh.compactMap(rateNeeded))
+            let missing = needed.filter { table[$0] == nil }
+            guard missing.isEmpty else { throw ImportError.missingRates(missing.sorted().map { "\($0.day) \($0.currency)" }) }
+
+            let inserted = fresh.map { row -> BrokerEvent in
+                let rate = rateNeeded(row).map { table[$0]! }
+                let amountEur = row.currency == eur || row.amount == 0 ? row.amount : Funds.cents(row.amount / rate!)
+                let event = BrokerEvent(
+                    id: recordId(accountId: accountId, importKey: row.importKey), account: account, kind: row.kind.rawValue,
+                    occurredAt: row.occurredAt, instrumentKey: positionKinds.contains(row.kind) ? row.ticker : nil,
+                    ticker: row.ticker, isin: row.isin, name: row.name, units: row.units, amount: row.amount,
+                    currency: row.currency, amountEur: amountEur, fxRateUsed: rate, counterAmount: row.counterAmount,
+                    counterCurrency: row.counterCurrency, fee: row.fee, feeCurrency: row.feeCurrency,
+                    withholdingTax: row.withholdingTax, withholdingCurrency: row.withholdingCurrency,
+                    source: statementSource, importKey: row.importKey, createdAt: now, updatedAt: now)
+                ctx.insert(event)
+                return event
+            }
+            do {
+                try ctx.saveTouchingChanges(now: now)
+            } catch {
+                // Otherwise the inserts stay pending and ride along with the next save.
+                ctx.rollbackRefetching()
+                throw error
+            }
+
+            let before = Ledger(saved.map(Entry.init))
+            let after = Ledger(saved.map(Entry.init) + inserted.map(Entry.init))
+            let freshKeys = Set(fresh.map(\.importKey))
+            return ImportSummary(
+                counts: BrokerEventKind.allCases.compactMap { kind in
+                    let all = order.filter { incoming[$0]!.kind == kind }
+                    let new = all.filter(freshKeys.contains).count
+                    return all.isEmpty ? nil : .init(kind: kind, new: new, alreadySaved: all.count - new)
+                },
+                inserted: inserted.map(\.id),
+                units: Set(before.units.keys).union(after.units.keys).sorted().map {
+                    .init(key: $0, before: before.units[$0] ?? 0, after: after.units[$0] ?? 0)
+                },
+                wallets: after.wallets,
+                negativeUnits: after.negativeUnits,
+                splitMismatches: after.splitMismatches,
+                isinsByTicker: after.isinsByTicker,
+                netPaidInEur: after.netPaidInEur,
+                ratesUsed: needed.sorted())
+        }
+
+        // The (UTC day, currency) of every row in these statements that touches a wallet other
+        // than the euro one: the ECB rates an import of them needs.
+        public static func ratesNeeded(csvs: [String]) throws -> [CurrencyDay] {
+            Set(try csvs.flatMap { try Trading212CSV.parse($0) }.compactMap(rateNeeded)).sorted()
+        }
+
+        // Each day takes the last rate published on or before it (none on weekends and ECB
+        // holidays). A day with no earlier rate for its currency is left out.
+        public static func dayRates(for needs: [CurrencyDay], from published: [EcbRate]) -> [DayRate] {
+            let byCurrency = Dictionary(grouping: published, by: \.currency).mapValues { $0.sorted { $0.date < $1.date } }
+            return needs.compactMap { need in
+                guard let day = FX.isoDayToDate(need.day),
+                      let rate = byCurrency[need.currency]?.last(where: { $0.date <= day }) else { return nil }
+                return DayRate(day: need.day, currency: need.currency, rate: rate.rate)
+            }
+        }
+
+        // MARK: - Helpers
+
+        private static let eur = "EUR"
+        // Kinds whose ticker is a position: a fee's ticker can be a company name.
+        private static let positionKinds: Set<BrokerEventKind> = [.buy, .sell, .splitClose, .splitOpen, .dividend]
+        private static let rateDay = StatementCSV.formatter("yyyy-MM-dd", tz: "UTC")
+
+        // A conversion paid in euros still needs the rate: its fee and what it bought are in the other currency.
+        private static func rateNeeded(_ row: Trading212CSV.Row) -> CurrencyDay? {
+            let foreign = row.currency != eur && row.amount != 0 ? row.currency : row.counterCurrency.flatMap { $0 == eur ? nil : $0 }
+            return foreign.map { CurrencyDay(day: rateDay.string(from: row.occurredAt), currency: $0) }
+        }
+
+        // What a statement says about a row. ISIN and name are left out: they are reported as
+        // they stand when the file is exported, so the same row can carry a newer one later.
+        private struct Content: Equatable {
+            let kind: String, occurredAt: Date, ticker: String?, units: Decimal?, amount: Decimal, currency: String
+            let counterAmount: Decimal?, counterCurrency: String?, fee: Decimal?, feeCurrency: String?
+            let withholdingTax: Decimal?, withholdingCurrency: String?
+
+            init(_ r: Trading212CSV.Row) {
+                (kind, occurredAt, ticker, units, amount, currency) = (r.kind.rawValue, r.occurredAt, r.ticker, r.units, r.amount, r.currency)
+                (counterAmount, counterCurrency, fee, feeCurrency) = (r.counterAmount, r.counterCurrency, r.fee, r.feeCurrency)
+                (withholdingTax, withholdingCurrency) = (r.withholdingTax, r.withholdingCurrency)
+            }
+
+            init(_ e: BrokerEvent) {
+                (kind, occurredAt, ticker, units, amount, currency) = (e.kind, e.occurredAt, e.ticker, e.units, e.amount, e.currency)
+                (counterAmount, counterCurrency, fee, feeCurrency) = (e.counterAmount, e.counterCurrency, e.fee, e.feeCurrency)
+                (withholdingTax, withholdingCurrency) = (e.withholdingTax, e.withholdingCurrency)
+            }
+        }
+
+        private struct Entry {
+            // nil for a kind this build doesn't know; such events are left out of the checks.
+            let kind: BrokerEventKind?
+            let occurredAt: Date
+            let key: String?
+            let isin: String?
+            let units: Decimal
+            let amount: Decimal
+            let currency: String
+            let amountEur: Decimal
+            let counterAmount: Decimal?
+            let counterCurrency: String?
+
+            init(_ e: BrokerEvent) {
+                kind = BrokerEventKind(rawValue: e.kind)
+                occurredAt = e.occurredAt
+                key = e.instrumentKey
+                isin = e.isin
+                units = e.units ?? 0
+                amount = e.amount
+                currency = e.currency
+                amountEur = e.amountEur ?? e.amount
+                counterAmount = e.counterAmount
+                counterCurrency = e.counterCurrency
+            }
+        }
+
+        // Units and wallets replayed instant by instant. Within an instant the order isn't known,
+        // so balances are checked at its end; units go split legs first, then buys, then sells.
+        private struct Ledger {
+            var units: [String: Decimal] = [:]
+            var wallets: [ImportSummary.Wallet] = []
+            var negativeUnits: [String] = []
+            var splitMismatches: [String] = []
+            var isinsByTicker: [String: [String]] = [:]
+            var netPaidInEur: Decimal = 0
+
+            init(_ entries: [Entry]) {
+                func rank(_ kind: BrokerEventKind?) -> Int {
+                    switch kind {
+                    case .splitClose: 0
+                    case .splitOpen: 1
+                    case .buy: 2
+                    case .sell: 3
+                    default: 4
+                    }
+                }
+                let sorted = entries.filter { $0.kind != nil }.sorted { ($0.occurredAt, rank($0.kind)) < ($1.occurredAt, rank($1.kind)) }
+                var balance: [String: Decimal] = [:]
+                var lowest: [String: (amount: Decimal, at: Date)] = [:]
+                var negative = Set<String>(), mismatched = Set<String>()
+                var isins: [String: Set<String>] = [:]
+                var start = sorted.startIndex
+                while start < sorted.endIndex {
+                    let instant = sorted[start].occurredAt
+                    let end = sorted[start...].firstIndex { $0.occurredAt != instant } ?? sorted.endIndex
+                    let group = sorted[start..<end]
+                    let closes = Set(group.filter { $0.kind == .splitClose }.compactMap(\.key))
+                    let opens = Set(group.filter { $0.kind == .splitOpen }.compactMap(\.key))
+                    var touchedKeys = Set<String>(), touchedWallets = Set<String>()
+                    for e in group {
+                        if let key = e.key, positionKinds.contains(e.kind!) {
+                            touchedKeys.insert(key)
+                            if let isin = e.isin { isins[key, default: []].insert(isin) }
+                            switch e.kind! {
+                            case .splitClose:
+                                if units[key, default: 0] != e.units || !opens.contains(key) { mismatched.insert(key) }
+                                units[key, default: 0] -= e.units
+                            case .splitOpen:
+                                if !closes.contains(key) { mismatched.insert(key) }
+                                units[key, default: 0] += e.units
+                            case .buy: units[key, default: 0] += e.units
+                            case .sell: units[key, default: 0] -= e.units
+                            default: break
+                            }
+                        }
+                        if e.amount != 0 {
+                            balance[e.currency, default: 0] += e.amount
+                            touchedWallets.insert(e.currency)
+                        }
+                        if let currency = e.counterCurrency, let received = e.counterAmount {
+                            balance[currency, default: 0] += received
+                            touchedWallets.insert(currency)
+                        }
+                        if e.kind == .deposit || e.kind == .withdrawal { netPaidInEur += e.amountEur }
+                    }
+                    for key in touchedKeys where units[key, default: 0] < 0 { negative.insert(key) }
+                    for currency in touchedWallets where lowest[currency].map({ balance[currency]! < $0.amount }) ?? true {
+                        lowest[currency] = (balance[currency]!, instant)
+                    }
+                    start = end
+                }
+                wallets = balance.keys.sorted { ($0 == eur ? 0 : 1, $0) < ($1 == eur ? 0 : 1, $1) }.map {
+                    ImportSummary.Wallet(currency: $0, balance: balance[$0]!, lowest: lowest[$0]!.amount, lowestAt: lowest[$0]!.at)
+                }
+                negativeUnits = negative.sorted()
+                splitMismatches = mismatched.sorted()
+                isinsByTicker = isins.filter { $0.value.count > 1 }.mapValues { $0.sorted() }
+            }
         }
     }
 }
