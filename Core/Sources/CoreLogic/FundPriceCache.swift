@@ -1,4 +1,5 @@
 import Foundation
+import CoreIntegrations
 
 extension CoreLogic {
     // Fund prices kept on this device only: they can always be fetched again, so they are
@@ -65,6 +66,35 @@ extension CoreLogic {
             }
         }
 
+        // A held stock's EODHD prices, for its chart only: its P&L always comes from Trading 212.
+        public struct StockEntry: Codable, Equatable, Sendable {
+            // The listing, CODE.EXCHANGE.
+            public var symbol: String
+            // The price currency, as the broker reports it: GBX is pence.
+            public var currency: String
+            // Unadjusted, oldest first.
+            public var closes: [DailyClose]
+            public var yearFetchedDay: Date?
+
+            public init(symbol: String, currency: String, closes: [DailyClose] = [], yearFetchedDay: Date? = nil) {
+                self.symbol = symbol
+                self.currency = currency
+                self.closes = closes
+                self.yearFetchedDay = yearFetchedDay
+            }
+        }
+
+        public struct ForexEntry: Codable, Equatable, Sendable {
+            // Units of the currency per euro, oldest first.
+            public var rates: [DailyClose]
+            public var fetchedDay: Date
+
+            public init(rates: [DailyClose], fetchedDay: Date) {
+                self.rates = rates
+                self.fetchedDay = fetchedDay
+            }
+        }
+
         // By ISIN.
         public var funds: [String: Entry] = [:]
         public var requestDay: Date?
@@ -74,6 +104,14 @@ extension CoreLogic {
         // By ISIN: the day a fund's year of prices was last asked for, answered or not, so a fund
         // EODHD can't price is asked at most once a day.
         public var yearAttempts: [String: Date] = [:]
+        // By ISIN.
+        public var stocks: [String: StockEntry] = [:]
+        // By the currency of the rate: GBP for prices in pence.
+        public var forex: [String: ForexEntry] = [:]
+        // By ISIN and by currency: the day a stock's year, or a currency's rates, were last asked
+        // for, answered or not.
+        public var stockAttempts: [String: Date] = [:]
+        public var forexAttempts: [String: Date] = [:]
 
         public init() {}
 
@@ -95,21 +133,27 @@ extension CoreLogic {
             priceDays(for: Funds.positions(trades).filter { $0.units > 0 }.map(\.isin))
         }
 
-        // A fund that can't be read is dropped and looked up again; the rest stay. The request
-        // count has no fallback: without it the file is unreadable as a whole.
+        // A fund, stock or rate that can't be read is dropped and fetched again; the rest stay. The
+        // request count has no fallback: without it the file is unreadable as a whole.
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            funds = try c.decodeIfPresent([String: LossyEntry].self, forKey: .funds)?
-                .compactMapValues(\.entry) ?? [:]
+            funds = try c.decodeIfPresent([String: Lossy<Entry>].self, forKey: .funds)?
+                .compactMapValues(\.value) ?? [:]
             requestDay = try c.decodeIfPresent(Date.self, forKey: .requestDay)
             requestCount = try c.decode(Int.self, forKey: .requestCount)
             failedLookups = try c.decodeIfPresent([String: Date].self, forKey: .failedLookups) ?? [:]
             yearAttempts = try c.decodeIfPresent([String: Date].self, forKey: .yearAttempts) ?? [:]
+            stocks = try c.decodeIfPresent([String: Lossy<StockEntry>].self, forKey: .stocks)?
+                .compactMapValues(\.value) ?? [:]
+            forex = try c.decodeIfPresent([String: Lossy<ForexEntry>].self, forKey: .forex)?
+                .compactMapValues(\.value) ?? [:]
+            stockAttempts = try c.decodeIfPresent([String: Date].self, forKey: .stockAttempts) ?? [:]
+            forexAttempts = try c.decodeIfPresent([String: Date].self, forKey: .forexAttempts) ?? [:]
         }
 
-        private struct LossyEntry: Decodable {
-            let entry: Entry?
-            init(from decoder: any Decoder) throws { entry = try? Entry(from: decoder) }
+        private struct Lossy<T: Decodable>: Decodable {
+            let value: T?
+            init(from decoder: any Decoder) throws { value = try? T(from: decoder) }
         }
     }
 }
