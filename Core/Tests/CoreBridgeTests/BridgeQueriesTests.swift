@@ -237,10 +237,19 @@ final class BridgeQueriesTests: XCTestCase {
         return try BridgeReplica(try BridgeExport.make(in: f.ctx, appState: state, redact: true, now: now))
     }
 
+    // ECB reference rates as the server fetches them: the day before the reading's is the latest.
+    private let ecb = [
+        EcbRate(date: BridgeFixture.utcDay(2026, 2, 20), currency: "USD", rate: Decimal(string: "1.30")!),
+        EcbRate(date: BridgeFixture.utcDay(2026, 3, 9), currency: "USD", rate: Decimal(string: "1.10")!),
+        EcbRate(date: BridgeFixture.utcDay(2026, 3, 9), currency: "GBP", rate: Decimal(string: "0.85")!),
+    ]
+
     func test_trading212Positions_perStockWalletsAndAPnLThatAddsUp() throws {
         let f = try BridgeFixture()
         let account = try addStocksAccount(f)
-        let p = try replica(f, reading: reading).trading212Positions(accountId: account.id, instrumentKey: "ZZA", now: now)
+        let r = try replica(f, reading: reading)
+        XCTAssertEqual(try r.trading212CurrenciesNeedingRates(accountId: account.id), ["USD"])
+        let p = try r.trading212Positions(accountId: account.id, instrumentKey: "ZZA", ecbRates: ecb, now: now)
         XCTAssertEqual(p.account, "Stocks")
         XCTAssertEqual(p.events, 7)
         XCTAssertEqual(p.readingTakenAt, takenAt)
@@ -260,6 +269,8 @@ final class BridgeQueriesTests: XCTestCase {
         XCTAssertEqual(p.wallets.map(\.currency), ["EUR", "USD"])
         XCTAssertEqual(p.wallets.map(\.balance), [530, Decimal(string: "17.68")!])
         XCTAssertEqual(p.wallets.map(\.balanceEur), [530, Decimal(string: "16.07")!])
+        XCTAssertEqual(p.wallets.map(\.rate), [nil, Decimal(string: "1.10")!])
+        XCTAssertEqual(p.wallets.map(\.rateDate), [nil, BridgeFixture.utcDay(2026, 3, 9)])
 
         let b = try XCTUnwrap(p.breakdown, p.breakdownProblem ?? "")
         XCTAssertEqual(b.mode, "reading")
@@ -272,6 +283,10 @@ final class BridgeQueriesTests: XCTestCase {
         XCTAssertEqual(b.paidInDifferenceEur, 0)
         XCTAssertEqual(b.notExplainedEur, 0)
         XCTAssertEqual(b.failing, [])
+        XCTAssertTrue(b.addsUp)
+        XCTAssertEqual(b.rates.map(\.currency), ["USD"])
+        XCTAssertEqual(b.rates.map(\.rate), [Decimal(string: "1.10")!])
+        XCTAssertEqual(b.rates.map(\.date), [BridgeFixture.utcDay(2026, 3, 9)])
         XCTAssertEqual(b.units.map(\.matches), [true, true])
 
         let trades = try XCTUnwrap(p.instrumentEvents)
@@ -282,7 +297,7 @@ final class BridgeQueriesTests: XCTestCase {
     func test_trading212Positions_withoutAReading_explainsTheAccountFromItsValuation() throws {
         let f = try BridgeFixture()
         let account = try addStocksAccount(f)
-        let p = try replica(f, reading: nil).trading212Positions(accountId: account.id, now: now)
+        let p = try replica(f, reading: nil).trading212Positions(accountId: account.id, ecbRates: ecb, now: now)
         let b = try XCTUnwrap(p.breakdown, p.breakdownProblem ?? "")
         XCTAssertEqual(b.mode, "account")
         XCTAssertEqual(b.unrealisedEur, Decimal(string: "13.18"))
@@ -295,6 +310,27 @@ final class BridgeQueriesTests: XCTestCase {
 
     // The reading belongs to the account valued from Trading 212; a missing opening leaves no P&L,
     // and an incomplete history says which stock.
+    // The fixture's synced rate table has a dollar rate; it is never used, and a rate more than a
+    // week older than the reading is no rate.
+    func test_trading212Positions_valuesDollarCashOnlyAtAFetchedRecentRate() throws {
+        let f = try BridgeFixture()
+        let account = try addStocksAccount(f)
+        let r = try replica(f, reading: reading)
+        for rates in [[], [EcbRate(date: BridgeFixture.utcDay(2026, 3, 2), currency: "USD", rate: Decimal(string: "1.10")!)]] {
+            let p = try r.trading212Positions(accountId: account.id, ecbRates: rates, now: now)
+            XCTAssertNil(p.breakdown)
+            XCTAssertTrue(p.breakdownProblem?.contains("No ECB reference rate for USD") == true, p.breakdownProblem ?? "")
+            let usd = try XCTUnwrap(p.wallets.first { $0.currency == "USD" })
+            XCTAssertNil(usd.balanceEur)
+            XCTAssertNil(usd.rate)
+            XCTAssertEqual(p.stocks.count, 2, "the stocks still show")
+        }
+        let week = try r.trading212Positions(
+            accountId: account.id,
+            ecbRates: [EcbRate(date: BridgeFixture.utcDay(2026, 3, 3), currency: "USD", rate: Decimal(string: "1.10")!)], now: now)
+        XCTAssertEqual(week.breakdown?.notExplainedEur, 0, "a week old is still a rate")
+    }
+
     func test_trading212Positions_saysWhyWhenItCant() throws {
         let f = try BridgeFixture()
         let r = try replica(f, reading: reading)

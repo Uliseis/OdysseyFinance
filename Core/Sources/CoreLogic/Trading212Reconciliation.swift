@@ -93,6 +93,8 @@ extension CoreLogic {
             // Each wallet in its own currency, and in euros.
             public let wallets: [String: Decimal]
             public let walletsEur: [String: Decimal]
+            // The ECB rate each non-euro wallet holding cash was valued at.
+            public let ratesUsed: [String: EcbRate]
 
             public var explainedEur: Decimal {
                 unrealisedEur + realisedEur + dividendsEur + interestEur - feesEur + currencyEur + paidInEur
@@ -107,6 +109,10 @@ extension CoreLogic {
                 if units.contains(where: { !$0.matches }) { out.append(.units) }
                 return out
             }
+
+            // Everything explained and paid in as the app has it. The readings and units checks are
+            // diagnostics: they can fail while the P&L still adds up.
+            public var addsUp: Bool { notExplainedEur == 0 && paidInEur == 0 }
         }
 
         public enum Problem: Error, Equatable, CustomStringConvertible {
@@ -119,16 +125,29 @@ extension CoreLogic {
                 switch self {
                 case .noValue: "There is no Trading 212 reading or valuation to compare with"
                 case .noCash: "The latest Trading 212 valuation has no cash figure"
-                case .missingRate(let currency): "No ECB rate for \(currency) to value that wallet's cash"
+                case .missingRate(let currency): "No ECB reference rate for \(currency) from the week up to this reading to value that wallet's cash"
                 }
             }
         }
 
-        // A reading wins over the valuation. `rates` are the latest ECB rates (currency per euro),
-        // needed only for non-euro wallets that hold cash.
+        // Each currency's last ECB reference rate (currency per euro) published on or before `day`,
+        // and no more than a week older: the rate a wallet's cash is valued at. A currency without
+        // one is left out, never filled from an older rate.
+        public static func walletRates(_ published: [EcbRate], for currencies: Set<String>, on day: Date) -> [String: EcbRate] {
+            let last = Funds.dayStart(day)
+            let first = last.addingTimeInterval(-Double(Funds.priceMaxAgeDays) * 86_400)
+            var out: [String: EcbRate] = [:]
+            for rate in published where currencies.contains(rate.currency) && rate.date >= first && rate.date <= last {
+                if out[rate.currency].map({ $0.date < rate.date }) ?? true { out[rate.currency] = rate }
+            }
+            return out
+        }
+
+        // A reading wins over the valuation. `rates` (from walletRates) are needed only for
+        // non-euro wallets that hold cash.
         public static func breakdown(
             events: [Stocks.Event], reading: T212Reading?, valuation: Valuation?,
-            pnlEur: Decimal, costBasisEur: Decimal, rates: [String: Decimal]
+            pnlEur: Decimal, costBasisEur: Decimal, rates: [String: EcbRate]
         ) throws -> Breakdown {
             let asOf: Date
             if let reading { asOf = reading.takenAt } else if let valuation { asOf = valuation.asOf } else { throw Problem.noValue }
@@ -136,10 +155,12 @@ extension CoreLogic {
             let ledger = try Stocks.ledger(counted)
 
             var walletsEur: [String: Decimal] = [:]
+            var ratesUsed: [String: EcbRate] = [:]
             for (currency, balance) in ledger.wallets {
                 if currency == "EUR" || balance == 0 { walletsEur[currency] = balance; continue }
-                guard let rate = rates[currency], rate != 0 else { throw Problem.missingRate(currency) }
-                walletsEur[currency] = Funds.cents(balance / rate)
+                guard let rate = rates[currency], rate.rate != 0 else { throw Problem.missingRate(currency) }
+                walletsEur[currency] = Funds.cents(balance / rate.rate)
+                ratesUsed[currency] = rate
             }
 
             var dividends: Decimal = 0, interest: Decimal = 0, fees: Decimal = 0, netPaidIn: Decimal = 0
@@ -217,7 +238,7 @@ extension CoreLogic {
                 cashCheckEur: brokerCash - walletsEur.values.reduce(0, +),
                 cashCheckIncludesRateDifference: ledger.wallets.contains { $0.key != "EUR" && $0.value != 0 },
                 readingsCheckEur: readingsCheck, units: units, stocks: stocks,
-                wallets: ledger.wallets, walletsEur: walletsEur)
+                wallets: ledger.wallets, walletsEur: walletsEur, ratesUsed: ratesUsed)
         }
     }
 }

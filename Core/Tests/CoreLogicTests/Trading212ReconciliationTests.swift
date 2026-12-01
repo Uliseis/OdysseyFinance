@@ -65,11 +65,13 @@ final class Trading212ReconciliationTests: XCTestCase {
             ])
     }
 
-    private let rates: [String: Decimal] = ["USD": Decimal(string: "1.15")!]
+    private func utcDay(_ n: Int) -> Date { CoreLogic.Funds.dayStart(at(n)) }
+
+    private var rates: [String: EcbRate] { ["USD": EcbRate(date: utcDay(12), currency: "USD", rate: d("1.15"))] }
 
     private func breakdown(
         _ events: [S.Event]? = nil, reading: CoreLogic.T212Reading?? = nil, valuation: R.Valuation? = nil,
-        pnl: String = "82.18", costBasis: String = "900.00", rates: [String: Decimal]? = nil
+        pnl: String = "82.18", costBasis: String = "900.00", rates: [String: EcbRate]? = nil
     ) throws -> R.Breakdown {
         try R.breakdown(events: events ?? history(), reading: reading ?? self.reading(), valuation: valuation,
                         pnlEur: d(pnl), costBasisEur: d(costBasis), rates: rates ?? self.rates)
@@ -99,9 +101,11 @@ final class Trading212ReconciliationTests: XCTestCase {
         XCTAssertEqual(b.explainedEur, d("82.18"))
         XCTAssertEqual(b.pnlEur, b.explainedEur)
         XCTAssertEqual(b.failing, [])
+        XCTAssertTrue(b.addsUp)
 
         XCTAssertEqual(b.wallets, ["EUR": d("706.39"), "USD": d("57.78")])
         XCTAssertEqual(b.walletsEur, ["EUR": d("706.39"), "USD": d("50.24")])
+        XCTAssertEqual(b.ratesUsed, rates)
         XCTAssertTrue(b.cashCheckIncludesRateDifference)
         XCTAssertEqual(b.readingsCheckEur, 0)
         XCTAssertEqual(b.units, [R.UnitsCheck(instrumentKey: "ZZA", ledgerUnits: 3, readingUnits: 3),
@@ -139,6 +143,7 @@ final class Trading212ReconciliationTests: XCTestCase {
         XCTAssertEqual(b.paidInEur, d("100.00"))
         XCTAssertEqual(b.notExplainedEur, 0)
         XCTAssertEqual(b.failing, [.paidIn])
+        XCTAssertFalse(b.addsUp)
         XCTAssertEqual(Array(lines(b).dropLast()), Array(lines(try breakdown()).dropLast()))
     }
 
@@ -149,6 +154,7 @@ final class Trading212ReconciliationTests: XCTestCase {
         XCTAssertEqual(b.valueCheckEur, 0)
         XCTAssertEqual(b.pnlEur, b.explainedEur + b.notExplainedEur)
         XCTAssertEqual(b.failing, [.cash, .units])
+        XCTAssertFalse(b.addsUp)
         XCTAssertEqual(b.units.first { !$0.matches }, R.UnitsCheck(instrumentKey: "ZZA", ledgerUnits: 15, readingUnits: 3))
     }
 
@@ -176,6 +182,7 @@ final class Trading212ReconciliationTests: XCTestCase {
         XCTAssertEqual(b.readingsCheckEur, d("1.20"))
         XCTAssertEqual(b.notExplainedEur, 0)
         XCTAssertEqual(b.failing, [.readings])
+        XCTAssertTrue(b.addsUp, "the readings check is a diagnostic")
     }
 
     func test_aStockTheReadingDoesntList_countsAtNothing_andTheUnitsCheckNamesIt() throws {
@@ -186,6 +193,7 @@ final class Trading212ReconciliationTests: XCTestCase {
         XCTAssertEqual(b.unrealisedEur, d("9.30") - d("113.64"))
         XCTAssertEqual(b.notExplainedEur, 0)
         XCTAssertEqual(b.failing, [.units])
+        XCTAssertTrue(b.addsUp, "the units check is a diagnostic")
     }
 
     // MARK: - Refusals
@@ -214,37 +222,85 @@ final class Trading212ReconciliationTests: XCTestCase {
         let b = try R.breakdown(events: events, reading: r, valuation: nil, pnlEur: d("-1.10"), costBasisEur: 100, rates: [:])
         XCTAssertFalse(b.cashCheckIncludesRateDifference)
         XCTAssertEqual(b.walletsEur["USD"], 0)
+        XCTAssertEqual(b.ratesUsed, [:])
         XCTAssertEqual(b.feesEur, d("0.09"))
         // 48.90 back − 50.00 spent + the fee's 0.09 counted under fees.
         XCTAssertEqual(b.currencyEur, d("-1.01"))
         XCTAssertEqual(b.notExplainedEur, 0)
     }
 
+    // MARK: - Wallet rates
+
+    // A wallet's cash is valued at its currency's last ECB rate published on or before the day,
+    // never one more than a week older.
+    func test_walletRates_takeTheLastPublishedOnOrBeforeTheDay_withinAWeek() {
+        let published = [
+            EcbRate(date: utcDay(3), currency: "USD", rate: d("1.10")),
+            EcbRate(date: utcDay(6), currency: "USD", rate: d("1.12")),
+            EcbRate(date: utcDay(9), currency: "USD", rate: d("1.30")),
+            EcbRate(date: utcDay(6), currency: "GBP", rate: d("0.85")),
+            EcbRate(date: utcDay(6), currency: "JPY", rate: d("160")),
+        ]
+        let picked = R.walletRates(published, for: ["USD", "GBP"], on: at(8))
+        XCTAssertEqual(picked, ["USD": published[1], "GBP": published[3]])
+        XCTAssertEqual(R.walletRates(published, for: ["USD"], on: at(16)), ["USD": published[2]])
+        XCTAssertEqual(R.walletRates(published, for: ["USD"], on: at(17)), [:], "eight days old")
+        XCTAssertEqual(R.walletRates(published, for: ["USD"], on: at(2)), [:], "none published yet")
+    }
+
     // MARK: - Property
 
-    // Random histories with every kind of event, readings that may or may not match, and any
-    // P&L and cost basis: what isn't explained is always exactly the value check plus the cash
-    // check, the currency effect is the formula in docs/ARCHITECTURE.md, and with consistent
-    // inputs everything is explained.
+    // Random histories with every kind of event in both wallets, splits sharing an instant with
+    // trades, all given in any order; readings and valuations that may or may not match; any P&L
+    // and cost basis. In both modes what isn't explained is exactly the value check plus the cash
+    // check and the currency effect is the formula in docs/ARCHITECTURE.md. With consistent inputs
+    // everything is explained, and a valuation off from the reading moves only the value check.
     func test_randomHistories_alwaysAddUp() throws {
         var rng = SplitMix64(seed: 0x5EED_2030)
         for round in 0..<300 {
-            let world = randomWorld(&rng)
-            let b = try R.breakdown(events: world.events, reading: world.reading, valuation: nil,
-                                    pnlEur: world.pnl, costBasisEur: world.costBasis, rates: world.rates)
-            XCTAssertEqual(b.notExplainedEur, b.valueCheckEur + b.cashCheckEur, "round \(round)")
-            XCTAssertEqual(b.pnlEur, b.explainedEur + b.notExplainedEur, "round \(round)")
-            XCTAssertEqual(b.currencyEur, world.currencyEffect(rate: world.rates["USD"]!), "round \(round)")
-            for value in lines(b) + [b.notExplainedEur] {
-                XCTAssertEqual(value, CoreLogic.Funds.cents(value), "round \(round): \(value) isn't in cents")
+            let w = randomWorld(&rng)
+            func check(_ b: R.Breakdown, _ what: String) {
+                let label = "round \(round), \(what)"
+                XCTAssertEqual(b.notExplainedEur, b.valueCheckEur + b.cashCheckEur, label)
+                XCTAssertEqual(b.pnlEur, b.explainedEur + b.notExplainedEur, label)
+                XCTAssertEqual(b.currencyEur, w.currencyEffect(rate: w.rates["USD"]!.rate), label)
+                for value in lines(b) + [b.notExplainedEur, b.valueCheckEur, b.cashCheckEur] {
+                    XCTAssertEqual(value, CoreLogic.Funds.cents(value), "\(label): \(value) isn't in cents")
+                }
+            }
+            func breakdown(_ reading: CoreLogic.T212Reading?, _ valuation: R.Valuation?, pnl: Decimal,
+                           costBasis: Decimal) throws -> R.Breakdown {
+                try R.breakdown(events: w.events, reading: reading, valuation: valuation, pnlEur: pnl,
+                                costBasisEur: costBasis, rates: w.rates)
             }
 
-            let consistent = try R.breakdown(events: world.events, reading: world.consistentReading,
-                                             valuation: nil, pnlEur: world.consistentPnl, costBasisEur: world.netPaidIn,
-                                             rates: world.rates)
+            // Anything goes. A reading wins over a valuation passed with it.
+            let read = try breakdown(w.reading, w.valuation, pnl: w.pnl, costBasis: w.costBasis)
+            check(read, "reading")
+            XCTAssertEqual(read, try breakdown(w.reading, nil, pnl: w.pnl, costBasis: w.costBasis), "round \(round)")
+            let account = try breakdown(nil, w.valuation, pnl: w.pnl, costBasis: w.costBasis)
+            check(account, "account")
+            XCTAssertEqual(Array(lines(account).dropFirst()), Array(lines(read).dropFirst()), "round \(round): only U differs")
+
+            // Consistent, from a reading or from the valuation it gives.
+            let consistent = try breakdown(w.consistentReading, nil, pnl: w.consistentPnl, costBasis: w.netPaidIn)
+            check(consistent, "consistent reading")
             XCTAssertEqual(consistent.notExplainedEur, 0, "round \(round)")
             XCTAssertEqual(consistent.paidInEur, 0, "round \(round)")
             XCTAssertEqual(consistent.failing, [], "round \(round)")
+            XCTAssertTrue(consistent.addsUp, "round \(round)")
+            let consistentAccount = try breakdown(nil, w.consistentValuation, pnl: w.consistentPnl, costBasis: w.netPaidIn)
+            check(consistentAccount, "consistent valuation")
+            XCTAssertEqual(lines(consistentAccount), lines(consistent), "round \(round)")
+            XCTAssertEqual(consistentAccount.failing, [], "round \(round)")
+
+            // The latest valuation isn't the reading's value.
+            let off = try breakdown(w.consistentReading, nil, pnl: w.consistentPnl + w.valuationOffset, costBasis: w.netPaidIn)
+            check(off, "off valuation")
+            XCTAssertEqual(off.notExplainedEur, w.valuationOffset, "round \(round)")
+            XCTAssertEqual(off.valueCheckEur, w.valuationOffset, "round \(round)")
+            XCTAssertEqual(off.failing, w.valuationOffset == 0 ? [] : [.value], "round \(round)")
+            XCTAssertEqual(lines(off), lines(consistent), "round \(round)")
         }
     }
 
@@ -252,23 +308,28 @@ final class Trading212ReconciliationTests: XCTestCase {
         var events: [S.Event] = []
         var reading: CoreLogic.T212Reading!
         var consistentReading: CoreLogic.T212Reading!
+        var valuation: R.Valuation!
+        var consistentValuation: R.Valuation!
         var pnl: Decimal = 0
         var consistentPnl: Decimal = 0
+        var valuationOffset: Decimal = 0
         var costBasis: Decimal = 0
         var netPaidIn: Decimal = 0
-        var rates: [String: Decimal] = [:]
+        var rates: [String: EcbRate] = [:]
         var eurWallet: Decimal = 0
         var usdWallet: Decimal = 0
 
-        // The formula as written in docs/ARCHITECTURE.md, from the raw events.
+        // The dollar wallet's formula as docs/ARCHITECTURE.md writes it, from the raw events: euros
+        // back gross − euros spent + dollars held now + buys + fees + withdrawals − sales −
+        // dividends − interest − deposits, each at the ECB rate of its day.
         func currencyEffect(rate: Decimal) -> Decimal {
             var x = CoreLogic.Funds.cents(usdWallet / rate)
             for e in events {
                 switch (e.kind, e.currency) {
-                case (.conversion, "USD"): x += e.counterAmount! - e.fee!             // euros received, gross
-                case (.conversion, _): x += e.amount - e.feeEur!                      // euros spent, plus the dollar fee
-                case (.buy, "USD"): x += -e.amountEur
-                case (.sell, "USD"), (.dividend, "USD"), (.interest, "USD"): x -= e.amountEur
+                case (.conversion, "USD"): x += e.counterAmount! - e.fee!
+                case (.conversion, _): x += e.amount - e.feeEur!
+                case (.buy, "USD"), (.fee, "USD"), (.withdrawal, "USD"): x += -e.amountEur
+                case (.sell, "USD"), (.dividend, "USD"), (.interest, "USD"), (.deposit, "USD"): x -= e.amountEur
                 default: break
                 }
             }
@@ -281,120 +342,124 @@ final class Trading212ReconciliationTests: XCTestCase {
         let currencyOf = ["ZZA": "EUR", "ZZB": "USD", "ZZC": "EUR"]
         var held: [String: Decimal] = [:]
         var n = 0
-        var hour = 0
         func cents(_ range: ClosedRange<Int>) -> Decimal { Decimal(Int.random(in: range, using: &rng)) / 100 }
         func units() -> Decimal { Decimal(Int.random(in: 1...50_000_000_000, using: &rng)) / 10_000_000_000 }
         func rate() -> Decimal { Decimal(Int.random(in: 9_000...13_000, using: &rng)) / 10_000 }
-        func add(_ e: S.Event) {
-            w.events.append(e)
-            if e.kind != .splitClose && e.kind != .splitOpen {
-                if e.currency == "EUR" { w.eurWallet += e.amount } else { w.usdWallet += e.amount }
-            }
-            if e.kind == .conversion {
-                if e.counterCurrency == "EUR" { w.eurWallet += e.counterAmount! } else { w.usdWallet += e.counterAmount! }
-            }
-        }
-        func next(_ kind: BrokerEventKind, key: String? = nil, units: Decimal? = nil, amount: Decimal, currency: String = "EUR",
-                  eur: Decimal? = nil, counter: Decimal? = nil, counterCurrency: String? = nil, fee: Decimal? = nil,
-                  feeEur: Decimal? = nil) {
-            n += 1
-            // Several events can share an instant.
-            if Bool.random(using: &rng) { hour += 1 }
-            add(S.Event(kind: kind, occurredAt: at(0, hours: hour), instrumentKey: key, units: units, amount: amount,
-                        currency: currency, amountEur: eur, counterAmount: counter, counterCurrency: counterCurrency,
-                        fee: fee, feeCurrency: counterCurrency, feeEur: feeEur, importKey: "rnd:\(n)"))
-        }
+        func anyKey() -> String { ["ZZA", "ZZB", "ZZC"].randomElement(using: &rng)! }
+        func anyCurrency() -> String { ["EUR", "USD"].randomElement(using: &rng)! }
         func inEur(_ amount: Decimal, _ currency: String) -> Decimal? {
             currency == "EUR" ? nil : CoreLogic.Funds.cents(amount / rate())
         }
+        func add(_ kind: BrokerEventKind, _ hour: Int, key: String? = nil, units: Decimal? = nil, amount: Decimal,
+                 currency: String = "EUR", eur: Decimal? = nil, counter: Decimal? = nil, counterCurrency: String? = nil,
+                 fee: Decimal? = nil, feeEur: Decimal? = nil) {
+            n += 1
+            let e = S.Event(kind: kind, occurredAt: at(0, hours: hour), instrumentKey: key, units: units, amount: amount,
+                            currency: currency, amountEur: eur, counterAmount: counter, counterCurrency: counterCurrency,
+                            fee: fee, feeCurrency: counterCurrency, feeEur: feeEur, importKey: "rnd:\(n)")
+            w.events.append(e)
+            if kind != .splitClose && kind != .splitOpen {
+                if currency == "EUR" { w.eurWallet += amount } else { w.usdWallet += amount }
+            }
+            if kind == .conversion {
+                if counterCurrency == "EUR" { w.eurWallet += counter! } else { w.usdWallet += counter! }
+            }
+        }
 
-        for _ in 0..<Int.random(in: 10...60, using: &rng) {
-            let key = ["ZZA", "ZZB", "ZZC"].randomElement(using: &rng)!
-            let ccy = currencyOf[key]!
-            switch Int.random(in: 0..<11, using: &rng) {
-            case 0:
-                next(.deposit, amount: cents(1...500_000))
-            case 1:
-                next(.withdrawal, amount: -cents(1...50_000))
-            case 2, 3:
-                let u = units()
+        let instants = Int.random(in: 5...30, using: &rng)
+        for hour in 0..<instants {
+            // One instant's events, made in the order the ledger applies them: a split, then buys,
+            // then sales, then the rest. They're shuffled afterwards.
+            let splitKey = anyKey()
+            if Int.random(in: 0..<4, using: &rng) == 0, let h = held[splitKey], h > 0 {
+                var open = h * [2, 3, Decimal(string: "0.1")!, Decimal(string: "0.25")!].randomElement(using: &rng)!
+                var rounded = Decimal()
+                NSDecimalRound(&rounded, &open, 10, .plain)
+                if rounded > 0 {
+                    let ccy = currencyOf[splitKey]!
+                    add(.splitClose, hour, key: splitKey, units: h, amount: 0, currency: ccy, eur: 0)
+                    add(.splitOpen, hour, key: splitKey, units: rounded, amount: 0, currency: ccy, eur: 0)
+                    held[splitKey] = rounded
+                }
+            }
+            for _ in 0..<Int.random(in: 0...2, using: &rng) {
+                let key = anyKey(), ccy = currencyOf[key]!, u = units(), cost = -cents(1...100_000)
                 held[key, default: 0] += u
-                let cost = -cents(1...100_000)
-                next(.buy, key: key, units: u, amount: cost, currency: ccy, eur: inEur(cost, ccy))
-            case 4:
-                guard let h = held[key], h > 0 else { continue }
+                add(.buy, hour, key: key, units: u, amount: cost, currency: ccy, eur: inEur(cost, ccy))
+            }
+            if Bool.random(using: &rng), let key = held.filter({ $0.value > 0 }).keys.sorted().randomElement(using: &rng) {
+                let h = held[key]!, ccy = currencyOf[key]!
                 var u = h
                 if Bool.random(using: &rng) {
                     var part = h * Decimal(Int.random(in: 1...99, using: &rng)) / 100, down = Decimal()
                     NSDecimalRound(&down, &part, 10, .down)
-                    u = down > 0 ? down : h
+                    if down > 0 { u = down }
                 }
                 held[key] = h - u
                 let proceeds = cents(0...100_000)
-                next(.sell, key: key, units: u, amount: proceeds, currency: ccy, eur: inEur(proceeds, ccy))
-            case 5:
-                guard let h = held[key], h > 0 else { continue }
-                var open = h * [2, 3, Decimal(string: "0.1")!, Decimal(string: "0.25")!].randomElement(using: &rng)!, rounded = Decimal()
-                NSDecimalRound(&rounded, &open, 10, .plain)
-                guard rounded > 0 else { continue }
-                // A split has its instant to itself.
-                hour += 1
-                n += 1
-                add(S.Event(kind: .splitClose, occurredAt: at(0, hours: hour), instrumentKey: key, units: h, amount: 0,
-                            currency: ccy, amountEur: 0, importKey: "rnd:\(n)"))
-                n += 1
-                add(S.Event(kind: .splitOpen, occurredAt: at(0, hours: hour), instrumentKey: key, units: rounded, amount: 0,
-                            currency: ccy, amountEur: 0, importKey: "rnd:\(n)"))
-                hour += 1
-                held[key] = rounded
-            case 6:
-                let amount = cents(1...5_000)
-                next(.dividend, key: key, amount: amount, currency: ccy, eur: inEur(amount, ccy))
-            case 7:
-                let c = ["EUR", "USD"].randomElement(using: &rng)!
-                let amount = cents(1...500)
-                next(.interest, amount: amount, currency: c, eur: inEur(amount, c))
-            case 8:
-                next(.fee, key: key, amount: -cents(1...300))
-            case 9:
-                let fee = -cents(0...200), r = rate()
-                next(.conversion, amount: -cents(1...100_000), counter: cents(1...110_000), counterCurrency: "USD",
-                     fee: fee, feeEur: CoreLogic.Funds.cents(fee / r))
-            default:
-                let from = -cents(1...100_000)
-                next(.conversion, amount: from, currency: "USD", eur: inEur(from, "USD"), counter: cents(1...90_000),
-                     counterCurrency: "EUR", fee: -cents(0...200), feeEur: nil)
-                // A euro fee's value is itself.
-                w.events[w.events.count - 1].feeEur = w.events[w.events.count - 1].fee
+                add(.sell, hour, key: key, units: u, amount: proceeds, currency: ccy, eur: inEur(proceeds, ccy))
+            }
+            for _ in 0..<Int.random(in: 0...3, using: &rng) {
+                let key = anyKey(), c = anyCurrency()
+                switch Int.random(in: 0..<7, using: &rng) {
+                case 0:
+                    let amount = cents(1...500_000)
+                    add(.deposit, hour, amount: amount, currency: c, eur: inEur(amount, c))
+                case 1:
+                    let amount = -cents(1...50_000)
+                    add(.withdrawal, hour, amount: amount, currency: c, eur: inEur(amount, c))
+                case 2:
+                    let ccy = currencyOf[key]!, amount = cents(1...5_000)
+                    add(.dividend, hour, key: key, amount: amount, currency: ccy, eur: inEur(amount, ccy))
+                case 3:
+                    let amount = cents(1...500)
+                    add(.interest, hour, amount: amount, currency: c, eur: inEur(amount, c))
+                case 4:
+                    let amount = -cents(1...300)
+                    add(.fee, hour, key: key, amount: amount, currency: c, eur: inEur(amount, c))
+                case 5:
+                    let fee = -cents(0...200)
+                    add(.conversion, hour, amount: -cents(1...100_000), counter: cents(1...110_000), counterCurrency: "USD",
+                        fee: fee, feeEur: CoreLogic.Funds.cents(fee / rate()))
+                default:
+                    // A euro fee's value is itself.
+                    let from = -cents(1...100_000), fee = -cents(0...200)
+                    add(.conversion, hour, amount: from, currency: "USD", eur: inEur(from, "USD"), counter: cents(1...90_000),
+                        counterCurrency: "EUR", fee: fee, feeEur: fee)
+                }
             }
         }
+        w.events.shuffle(using: &rng)
 
+        let takenAt = at(0, hours: instants)
         let latest = rate()
-        w.rates = ["USD": latest]
+        w.rates = ["USD": EcbRate(date: CoreLogic.Funds.dayStart(takenAt), currency: "USD", rate: latest)]
         w.netPaidIn = w.events.filter { $0.kind == .deposit || $0.kind == .withdrawal }.reduce(0) { $0 + $1.amountEur }
         let heldKeys = held.filter { $0.value > 0 }.keys.sorted()
-        let takenAt = at(0, hours: hour + 1)
         func position(_ key: String, quantity: Decimal, value: Decimal) -> CoreLogic.T212Reading.Position {
             .init(apiTicker: key, isin: nil, name: nil, currency: currencyOf[key]!, quantity: quantity,
                   averagePricePaid: nil, currentPrice: nil, currentValueEur: value, totalCostEur: nil)
         }
 
-        // Matching reading: the ledger's units, any values, and the ledger's cash.
+        // Consistent: the ledger's units, any values, the ledger's cash, and a valuation from the reading.
         let values = heldKeys.map { _ in cents(0...200_000) }
         let ledgerCash = w.eurWallet + CoreLogic.Funds.cents(w.usdWallet / latest)
         let positionsValue = values.reduce(0, +)
         w.consistentReading = CoreLogic.T212Reading(
             takenAt: takenAt, summary: .init(total: positionsValue + ledgerCash, cash: ledgerCash, invested: nil),
             positions: zip(heldKeys, values).map { position($0, quantity: held[$0]!, value: $1) })
+        w.consistentValuation = R.Valuation(asOf: takenAt, marketValueEur: positionsValue + ledgerCash, cashValueEur: ledgerCash)
         w.consistentPnl = positionsValue + ledgerCash - w.netPaidIn
+        w.valuationOffset = cents(-5_000...5_000)
 
-        // Anything goes: units, values, cash and total off, and any P&L and cost basis.
+        // Anything goes: units, values, cash, totals and valuation off, any P&L and cost basis.
         w.reading = CoreLogic.T212Reading(
             takenAt: takenAt, summary: .init(total: cents(0...900_000), cash: cents(-10_000...300_000), invested: nil),
             positions: heldKeys.filter { _ in Int.random(in: 0..<5, using: &rng) > 0 }.map {
                 position($0, quantity: Bool.random(using: &rng) ? held[$0]! : units(),
                          value: Decimal(Int.random(in: 0...20_000_000, using: &rng)) / 1000)
             })
+        w.valuation = R.Valuation(asOf: takenAt, marketValueEur: cents(0...900_000), cashValueEur: cents(-10_000...300_000))
         w.pnl = cents(-100_000...100_000)
         w.costBasis = cents(0...900_000)
         return w

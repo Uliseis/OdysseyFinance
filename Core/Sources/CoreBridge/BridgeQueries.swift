@@ -278,8 +278,18 @@ public enum BridgeQueries {
     public struct WalletLine: Codable, Sendable {
         public var currency: String
         public var balance: Decimal
-        // At the latest ECB rate; nil when there is none.
+        // At `rate`; nil without one.
         public var balanceEur: Decimal?
+        // The ECB reference rate (currency per euro) the cash is valued at: the last published on
+        // or before the reading, at most a week older. Only for a non-euro wallet holding cash.
+        public var rate: Decimal?
+        public var rateDate: Date?
+    }
+
+    public struct RateLine: Codable, Sendable {
+        public var currency: String
+        public var rate: Decimal
+        public var date: Date
     }
 
     // P&L = unrealised + realised + dividends + interest − fees + currency effect + paid-in
@@ -310,6 +320,10 @@ public enum BridgeQueries {
         public var units: [UnitsLine]
         // The checks that aren't zero: value, readings, cash, paidIn, units.
         public var failing: [String]
+        // Nothing unexplained and no paid-in difference; the readings and units checks are diagnostics.
+        public var addsUp: Bool
+        // The ECB rates the non-euro wallets' cash was valued at.
+        public var rates: [RateLine]
     }
 
     public struct UnitsLine: Codable, Sendable {
@@ -559,23 +573,25 @@ extension BridgeReplica {
             switches: switches, cash: cash)
     }
 
-    // The reading counts only for the account valued from Trading 212.
-    public func trading212Positions(accountId: UUID, instrumentKey: String? = nil, now: Date) throws -> BridgeQueries.Trading212Positions {
+    // The non-euro wallets holding cash at the reading: the server fetches ECB rates only for these.
+    public func trading212CurrenciesNeedingRates(accountId: UUID) throws -> Set<String> {
+        let inputs = try trading212Inputs(accountId)
+        let ledger = try CoreLogic.Stocks.ledger(inputs.events, through: inputs.asOf)
+        return Set(ledger.wallets.filter { $0.key != "EUR" && $0.value != 0 }.keys)
+    }
+
+    // The reading counts only for the account valued from Trading 212. Non-euro cash is valued at
+    // `ecbRates` (fetched by the caller), never at the synced rate table, which can be months old.
+    public func trading212Positions(
+        accountId: UUID, instrumentKey: String? = nil, ecbRates: [EcbRate] = [], now: Date
+    ) throws -> BridgeQueries.Trading212Positions {
         typealias Reconciliation = CoreLogic.Trading212Reconciliation
-        guard let account = try ctx.fetch(FetchDescriptor<Account>(predicate: #Predicate { $0.id == accountId })).first else {
-            throw BridgeError.notFound("account \(accountId)")
-        }
-        let source = CoreLogic.InvestmentRefresh.trading212Source
-        let events = try CoreLogic.BrokerEvents.events(for: account, in: ctx)
-        let reading = account.liveValueSource == source ? snapshot.appState.trading212Reading : nil
-        let valuations = try CoreLogic.Investments.listValuations(for: [accountId], in: ctx)
-        let latest = valuations.last { $0.notes?.hasPrefix("auto: \(source)") == true }
-        let asOf = reading?.takenAt ?? latest?.asOf
+        let inputs = try trading212Inputs(accountId)
+        let (account, events, reading, valuations, latest, asOf) =
+            (inputs.account, inputs.events, inputs.reading, inputs.valuations, inputs.latest, inputs.asOf)
         let ledger = try CoreLogic.Stocks.ledger(events, through: asOf)
-        var rates: [String: Decimal] = [:]
-        for currency in ledger.wallets.keys where currency != "EUR" {
-            rates[currency] = try FX.getRate(date: asOf ?? now, currency: currency, in: ctx)
-        }
+        let rates = Reconciliation.walletRates(
+            ecbRates, for: Set(ledger.wallets.filter { $0.key != "EUR" && $0.value != 0 }.keys), on: asOf ?? now)
 
         let metrics = CoreLogic.Investments.computeAccountMetrics(
             bases: [CoreLogic.Investments.basis(for: account)], valuations: valuations,
@@ -609,8 +625,10 @@ extension BridgeReplica {
                       dividendsEur: p.dividendsEur)
             },
             wallets: ledger.wallets.sorted { $0.key < $1.key }.map { currency, balance in
-                .init(currency: currency, balance: balance,
-                      balanceEur: currency == "EUR" ? balance : rates[currency].map { toCents(balance / $0) })
+                let rate = rates[currency]
+                return .init(currency: currency, balance: balance,
+                             balanceEur: currency == "EUR" || balance == 0 ? balance : rate.map { toCents(balance / $0.rate) },
+                             rate: rate?.rate, rateDate: rate?.date)
             },
             breakdown: breakdown.map { b in
                 .init(mode: b.mode.rawValue, asOf: b.asOf, pnlEur: b.pnlEur, unrealisedEur: b.unrealisedEur,
@@ -622,7 +640,8 @@ extension BridgeReplica {
                       readingsCheckEur: b.readingsCheckEur,
                       units: b.units.map { .init(instrumentKey: $0.instrumentKey, ledgerUnits: $0.ledgerUnits,
                                                  readingUnits: $0.readingUnits, matches: $0.matches) },
-                      failing: b.failing.map(\.rawValue))
+                      failing: b.failing.map(\.rawValue), addsUp: b.addsUp,
+                      rates: b.ratesUsed.sorted { $0.key < $1.key }.map { .init(currency: $0.key, rate: $0.value.rate, date: $0.value.date) })
             },
             breakdownProblem: problem,
             instrumentEvents: instrumentKey.map { key in
@@ -633,6 +652,29 @@ extension BridgeReplica {
                           withholdingCurrency: e.withholdingCurrency)
                 }
             })
+    }
+
+    private struct Trading212Inputs {
+        let account: Account
+        let events: [CoreLogic.Stocks.Event]
+        let reading: CoreLogic.T212Reading?
+        let valuations: [PortfolioValuation]
+        // The latest valuation from Trading 212.
+        let latest: PortfolioValuation?
+        // Events up to here count.
+        var asOf: Date? { reading?.takenAt ?? latest?.asOf }
+    }
+
+    private func trading212Inputs(_ accountId: UUID) throws -> Trading212Inputs {
+        guard let account = try ctx.fetch(FetchDescriptor<Account>(predicate: #Predicate { $0.id == accountId })).first else {
+            throw BridgeError.notFound("account \(accountId)")
+        }
+        let source = CoreLogic.InvestmentRefresh.trading212Source
+        let valuations = try CoreLogic.Investments.listValuations(for: [accountId], in: ctx)
+        return Trading212Inputs(
+            account: account, events: try CoreLogic.BrokerEvents.events(for: account, in: ctx),
+            reading: account.liveValueSource == source ? snapshot.appState.trading212Reading : nil,
+            valuations: valuations, latest: valuations.last { $0.notes?.hasPrefix("auto: \(source)") == true })
     }
 
     public func syncStatus(now: Date) throws -> BridgeQueries.SyncStatus {
