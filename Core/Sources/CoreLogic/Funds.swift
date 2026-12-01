@@ -162,8 +162,9 @@ extension CoreLogic {
             public let priceEur: Decimal?
 
             public var averagePriceEur: Decimal? { units > 0 ? costEur / units : nil }
-            // A sold-out fund is worth nothing, price or not.
-            public var valueEur: Decimal? { units == 0 ? 0 : priceEur.map { units * $0 } }
+            // A sold-out fund is worth nothing, price or not. In cents, rounded here once, so the
+            // gain and every sum of them agree to the cent with what each fund shows.
+            public var valueEur: Decimal? { units == 0 ? 0 : priceEur.map { cents(units * $0) } }
             public var unrealisedGainEur: Decimal? { valueEur.map { $0 - costEur } }
         }
 
@@ -198,17 +199,18 @@ extension CoreLogic {
         }
 
         // An account's P&L as its funds' first-in-first-out gains and the rest, each in cents so
-        // the three add up to the total exactly. nil while a held fund has no price.
+        // the three add up to the total exactly. The funds' lines are the sums of the cents each
+        // fund shows. nil while a held fund has no price.
         public static func pnlBreakdown(pnlEur: Decimal, positions: [Position]) -> PnlBreakdown? {
             var unrealised: Decimal = 0
             for position in positions {
                 guard let gain = position.unrealisedGainEur else { return nil }
                 unrealised += gain
             }
-            let total = cents(pnlEur), funds = cents(unrealised)
-            let realised = cents(positions.reduce(0) { $0 + $1.realisedGainEur })
-            return PnlBreakdown(fundsUnrealisedEur: funds, fundsRealisedEur: realised,
-                                otherEur: total - funds - realised, totalEur: total)
+            let total = cents(pnlEur)
+            let realised = positions.reduce(0) { $0 + $1.realisedGainEur }
+            return PnlBreakdown(fundsUnrealisedEur: unrealised, fundsRealisedEur: realised,
+                                otherEur: total - unrealised - realised, totalEur: total)
         }
 
         private typealias Lot = (units: Decimal, cost: Decimal)
