@@ -154,6 +154,10 @@ extension CoreLogic {
             public let netPaidInEur: Decimal
             // The ECB rates the new events were valued at, by day and currency.
             public let ratesUsed: [DayRate]
+            // Fees whose ticker, ISIN or printed name matches no instrument traded on the account,
+            // and the names they print: their cost can't be put on a position.
+            public let unkeyedFees: Int
+            public let unkeyedFeeNames: [String]
 
             public var rows: Int { counts.reduce(0) { $0 + $1.new + $1.alreadySaved } }
         }
@@ -303,7 +307,9 @@ extension CoreLogic {
                 splitMismatches: after.splitMismatches,
                 isinsByTicker: after.isinsByTicker,
                 netPaidInEur: after.netPaidInEur,
-                ratesUsed: needed.sorted().map { table[$0]! })
+                ratesUsed: needed.sorted().map { table[$0]! },
+                unkeyedFees: after.unkeyedFees.count,
+                unkeyedFeeNames: Set(after.unkeyedFees.map { $0.ticker ?? $0.key ?? "?" }).sorted())
         }
 
         // The (UTC day, currency) of every row in these statements that touches a wallet other
@@ -410,6 +416,7 @@ extension CoreLogic {
             let kind: BrokerEventKind?
             let occurredAt: Date
             let key: String?
+            let ticker: String?
             let isin: String?
             let units: Decimal
             let amount: Decimal
@@ -422,6 +429,7 @@ extension CoreLogic {
                 kind = BrokerEventKind(rawValue: e.kind)
                 occurredAt = e.occurredAt
                 key = e.instrumentKey
+                ticker = e.ticker
                 isin = e.isin
                 units = e.units ?? 0
                 amount = e.amount
@@ -441,6 +449,7 @@ extension CoreLogic {
             var splitMismatches: [String] = []
             var isinsByTicker: [String: [String]] = [:]
             var netPaidInEur: Decimal = 0
+            var unkeyedFees: [Entry] = []
 
             init(_ entries: [Entry]) {
                 func rank(_ kind: BrokerEventKind?) -> Int {
@@ -503,6 +512,8 @@ extension CoreLogic {
                 negativeUnits = negative.sorted()
                 splitMismatches = mismatched.sorted()
                 isinsByTicker = isins.filter { $0.value.count > 1 }.mapValues { $0.sorted() }
+                let instruments = Set(sorted.filter { positionKinds.contains($0.kind!) }.compactMap(\.key))
+                unkeyedFees = sorted.filter { $0.kind == .fee && !instruments.contains($0.key ?? "") }
             }
         }
     }

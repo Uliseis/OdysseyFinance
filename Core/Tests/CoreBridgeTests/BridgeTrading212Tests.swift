@@ -179,6 +179,16 @@ final class BridgeTrading212Tests: XCTestCase {
         XCTAssertTrue(funds.ops.first?.message.contains("Stocks is valued from Trading 212") ?? false, "\(funds.ops)")
     }
 
+    func test_thePreviewNamesFeesKeyedToNoKnownInstrument() throws {
+        let s = try store()
+        let fee = "ADR Fee,2030-01-21 12:00:00+00:00,,Unknown Co,,,,1.0000000000,0.03,USD,0.92,,,-0.03,USD,-0.02,,,,,,,"
+        let known = run([importOp([full], rates, into: s.stocks)], s)
+        XCTAssertTrue(known.ops.first?.message.contains("every fee keyed to a known instrument") ?? false, "\(known.ops)")
+        let outcome = run([importOp([[header, fee].joined(separator: "\n")], [], into: s.stocks)], s)
+        XCTAssertTrue(outcome.ops.first?.message.contains("fees keyed to no known instrument: 1 (Unknown Co)") ?? false,
+                      "\(outcome.ops)")
+    }
+
     func test_deleteBrokerEvents_refusesIdsThatAreGone() throws {
         let s = try store()
         let outcome = run([.deleteBrokerEvents(ids: [UUID(uuidString: "00000000-0000-4000-8000-000000000009")!])], s)
