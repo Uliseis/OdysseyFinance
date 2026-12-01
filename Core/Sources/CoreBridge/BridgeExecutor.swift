@@ -722,7 +722,8 @@ public enum BridgeExecutor {
         case .unsupportedConversions(let keys):
             return "conversions between two currencies other than the euro aren't supported: \(list(keys))"
         case .missingRates(let days):
-            return "no ECB rate for \(list(days)): propose the import again so the server embeds them"
+            return "no ECB rate published in the week up to \(list(days)): propose the import again so the server "
+                + "embeds them, with a current ECB file if one was named"
         }
     }
 
@@ -763,10 +764,14 @@ public enum BridgeExecutor {
         }
         let isins: [String] = s.isinsByTicker.keys.sorted().map { "\($0) (\(s.isinsByTicker[$0]!.joined(separator: ", ")))" }
         let basis = costBasisEur.map { "\(toCents($0)) EUR" } ?? "none"
-        var rates = "no ECB rates needed"
-        if let first = s.ratesUsed.first?.day, let last = s.ratesUsed.last?.day {
-            rates = "ECB rates: \(s.ratesUsed.count) used, " + (first == last ? first : "\(first) to \(last)")
+        func span(_ days: [String]) -> String {
+            let first = days.min() ?? "?", last = days.max() ?? "?"
+            return first == last ? first : "\(first) to \(last)"
         }
+        // When the rates were published, not only the days they value: an old publication shows a stale source.
+        let rates = s.ratesUsed.isEmpty ? "no ECB rates needed"
+            : "ECB rates: \(s.ratesUsed.count) used, published \(span(s.ratesUsed.map { $0.published ?? $0.day })), "
+                + "for rows on \(span(s.ratesUsed.map(\.day)))"
         let lines: [String] = [
             rows,
             "wallets: " + (wallets.isEmpty ? "none" : wallets.joined(separator: "; ")),
