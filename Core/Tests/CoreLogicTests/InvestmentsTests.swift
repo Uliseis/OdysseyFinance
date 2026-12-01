@@ -64,6 +64,16 @@ final class InvestmentsTests: XCTestCase {
         XCTAssertEqual(names, ["T212"], "Only non-archived investment-kind accounts in space")
     }
 
+    func testInvestmentAccountRowKeepsItsAccountAndGroup() throws {
+        let ctx = try S.makeContext()
+        let group = makeGroup(ctx, name: "Brokers", kind: .investment)
+        let account = Account(group: group, externalId: "broker", type: .broker, institution: "Example", name: "Broker", currency: "EUR")
+        ctx.insert(account)
+        let row = I.InvestmentAccountRow(account: account, group: group)
+        XCTAssertEqual(row.account.id, account.id)
+        XCTAssertEqual(row.group.id, group.id)
+    }
+
     func testListAccountsInSpaceDefaultIncludesUnspaced() throws {
         let ctx = try S.makeContext()
         let defaultSpace = S.makeSpace(ctx, name: "Default")
