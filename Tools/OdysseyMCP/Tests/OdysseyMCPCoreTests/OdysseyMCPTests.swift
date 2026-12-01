@@ -538,6 +538,9 @@ final class OdysseyMCPTests: XCTestCase {
         let unreachable = catalog(ecbRates: { throw URLError(.notConnectedToInternet) })
         let offline = errorText(await proposeT212(unreachable, account, [files.second]))
         XCTAssertTrue(offline.contains("Couldn't fetch the ECB") && offline.contains("ecbXmlPath"), offline)
+        // A page that parses to no rates (an error page, say) is no fetch either.
+        let empty = errorText(await proposeT212(catalog(ecbRates: { [] }), account, [files.second]))
+        XCTAssertTrue(empty.contains("Couldn't fetch the ECB") && empty.contains("ecbXmlPath"), empty)
 
         let byHand = errorText(await proposeT212(catalog(), account, [files.second], extra: [
             "ecbRates": [["day": "2030-01-04", "currency": "USD", "rate": 1]]]))
