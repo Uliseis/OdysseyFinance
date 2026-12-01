@@ -1,5 +1,6 @@
 import Foundation
 import CoreModel
+import CoreLogic
 
 // A batch of changes Claude proposes: one review, one Face ID. Ops run in order, so a
 // category created early in a batch can be used by name later in it.
@@ -69,11 +70,15 @@ public enum BridgeOp: Sendable, Equatable {
     case setBrokerCashAnchor(accountId: UUID, amountEur: Decimal?, at: Date?)
     case setCostBasisOpening(accountId: UUID, amountEur: Decimal?, at: Date?)
     case setLiveSource(accountId: UUID, source: String?)
+    // Trading 212 statements, with the ECB rate of every day a USD-wallet row needs: the server
+    // embeds them, so the preview and the phone value each row the same.
+    case importTrading212Statements(accountId: UUID, csvs: [String], ecbRates: [CoreLogic.BrokerEvents.DayRate])
     // Only the phone builds these, to undo an auto-applied batch. Never accepted from the inbox.
     case restoreCategories([CategoryRestore])
     case deleteCategory(id: UUID)
     case deleteValuation(id: UUID)
     case restoreFundTrades(deleteIds: [UUID], restores: [FundTradeRestore])
+    case deleteBrokerEvents(ids: [UUID])
 
     public var name: String {
         switch self {
@@ -105,10 +110,12 @@ public enum BridgeOp: Sendable, Equatable {
         case .setBrokerCashAnchor: "setBrokerCashAnchor"
         case .setCostBasisOpening: "setCostBasisOpening"
         case .setLiveSource: "setLiveSource"
+        case .importTrading212Statements: "importTrading212Statements"
         case .restoreCategories: "restoreCategories"
         case .deleteCategory: "deleteCategory"
         case .deleteValuation: "deleteValuation"
         case .restoreFundTrades: "restoreFundTrades"
+        case .deleteBrokerEvents: "deleteBrokerEvents"
         }
     }
 
@@ -119,14 +126,14 @@ public enum BridgeOp: Sendable, Equatable {
         switch self {
         case .categorize, .createCategory, .createRule, .applyRules, .recordValuation, .requestBankSync, .requestReconnect,
              .createTransaction, .mirrorTransfer, .archiveAccount, .importFundOrders, .setBrokerCashAnchor,
-             .setCostBasisOpening, .setLiveSource: true
+             .setCostBasisOpening, .setLiveSource, .importTrading212Statements: true
         default: false
         }
     }
 
     public var isUndoOnly: Bool {
         switch self {
-        case .restoreCategories, .deleteCategory, .deleteValuation, .restoreFundTrades: true
+        case .restoreCategories, .deleteCategory, .deleteValuation, .restoreFundTrades, .deleteBrokerEvents: true
         default: false
         }
     }
@@ -160,6 +167,7 @@ extension BridgeOp: Codable {
         case enabled, connectionIds, connectionId
         case amount, bookedAt, counterparty, sourceTxId, creditTxId, expenseTxIds, archived
         case ordersCsv, movementsCsv, heldUnits, amountEur, at, source, deleteIds
+        case csvs, ecbRates, ids
         case descriptionText = "description"
     }
 
@@ -272,6 +280,10 @@ extension BridgeOp: Codable {
         case "setLiveSource":
             self = .setLiveSource(accountId: try c.decode(UUID.self, forKey: .accountId),
                                   source: try c.decodeIfPresent(String.self, forKey: .source))
+        case "importTrading212Statements":
+            self = .importTrading212Statements(
+                accountId: try c.decode(UUID.self, forKey: .accountId), csvs: try c.decode([String].self, forKey: .csvs),
+                ecbRates: try c.decodeIfPresent([CoreLogic.BrokerEvents.DayRate].self, forKey: .ecbRates) ?? [])
         case "restoreCategories":
             self = .restoreCategories(try c.decode([CategoryRestore].self, forKey: .restores))
         case "deleteCategory":
@@ -281,6 +293,8 @@ extension BridgeOp: Codable {
         case "restoreFundTrades":
             self = .restoreFundTrades(deleteIds: try c.decode([UUID].self, forKey: .deleteIds),
                                       restores: try c.decode([FundTradeRestore].self, forKey: .restores))
+        case "deleteBrokerEvents":
+            self = .deleteBrokerEvents(ids: try c.decode([UUID].self, forKey: .ids))
         default:
             throw DecodingError.dataCorruptedError(forKey: .op, in: c, debugDescription: "Unknown op \(op)")
         }
@@ -391,6 +405,10 @@ extension BridgeOp: Codable {
         case .setLiveSource(let accountId, let source):
             try c.encode(accountId, forKey: .accountId)
             try c.encodeIfPresent(source, forKey: .source)
+        case .importTrading212Statements(let accountId, let csvs, let ecbRates):
+            try c.encode(accountId, forKey: .accountId)
+            try c.encode(csvs, forKey: .csvs)
+            try c.encode(ecbRates, forKey: .ecbRates)
         case .restoreCategories(let restores):
             try c.encode(restores, forKey: .restores)
         case .deleteCategory(let id), .deleteValuation(let id):
@@ -398,6 +416,8 @@ extension BridgeOp: Codable {
         case .restoreFundTrades(let deleteIds, let restores):
             try c.encode(deleteIds, forKey: .deleteIds)
             try c.encode(restores, forKey: .restores)
+        case .deleteBrokerEvents(let ids):
+            try c.encode(ids, forKey: .ids)
         }
     }
 }
