@@ -11,14 +11,17 @@ struct ConnectionDetailView: View {
     @State private var syncing = false
     @State private var resultMessage = ""
     @State private var showingResult = false
+    @State private var confirmingClose = false
 
     private var accounts: [Account] {
         connection.accounts.sorted { $0.name < $1.name }
     }
 
+    private var isClosed: Bool { connection.status == .closed }
+
     private var canReconnect: Bool {
         connection.connector == .enablebanking && connection.institutionId != nil
-            && EBKeychain().isConfigured
+            && EBKeychain().isConfigured && !isClosed
     }
 
     private var recentRuns: [SyncRun] {
@@ -30,7 +33,7 @@ struct ConnectionDetailView: View {
             Section("Status") {
                 LabeledContent("Status") { StatusBadge(status: connection.status) }
                 LabeledContent("Connector", value: connection.connector.displayName)
-                if let expires = connection.expiresAt {
+                if !isClosed, let expires = connection.expiresAt {
                     LabeledContent("Expires",
                                    value: expires.formatted(date: .abbreviated, time: .omitted))
                 }
@@ -90,6 +93,20 @@ struct ConnectionDetailView: View {
                 }
             }
 
+            if connection.connector == .enablebanking {
+                Section {
+                    if isClosed {
+                        Button("Reopen", systemImage: "arrow.uturn.backward") { setClosed(false) }
+                    } else {
+                        Button("Mark as Closed", systemImage: "archivebox") { confirmingClose = true }
+                    }
+                } footer: {
+                    Text(isClosed
+                         ? "You closed this bank, so the app no longer syncs it. Its accounts and their history stay. Reopen it to sync again."
+                         : "For a bank you've left: the app stops syncing it and reporting its errors, and its accounts keep their history.")
+                }
+            }
+
             if !recentRuns.isEmpty {
                 Section("Recent syncs") {
                     ForEach(recentRuns) { run in
@@ -115,6 +132,21 @@ struct ConnectionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .alert("Connection", isPresented: $showingResult) {} message: {
             Text(resultMessage)
+        }
+        .confirmationDialog("Mark \(connection.institutionName ?? "this bank") as closed?",
+                            isPresented: $confirmingClose, titleVisibility: .visible) {
+            Button("Mark as Closed") { setClosed(true) }
+        } message: {
+            Text("The app stops syncing it. Its accounts and their transactions stay, and you can reopen it later.")
+        }
+    }
+
+    private func setClosed(_ closed: Bool) {
+        do {
+            try CoreLogic.EBSync.setClosed(connection, closed, in: ctx)
+        } catch {
+            resultMessage = "Couldn’t save that.\n\n\(error)"
+            showingResult = true
         }
     }
 

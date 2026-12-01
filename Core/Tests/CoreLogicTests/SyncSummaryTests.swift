@@ -105,6 +105,7 @@ final class SyncSummaryTests: XCTestCase {
         let failing = connection("Bank B", .error)
         _ = connection("Bank C", .expired)
         let abandoned = connection("Bank D", .pending, session: nil)
+        _ = connection("Bank E", .closed)
         try ctx.save()
 
         var ok = CoreLogic.EBSync.SyncResult(connectionId: clean.id)
@@ -122,6 +123,6 @@ final class SyncSummaryTests: XCTestCase {
         XCTAssertEqual(report.problems, [
             "Bank C needs reconnecting in Settings",
             "Bank B didn't sync; its connection in Settings shows why",
-        ], "a connection never finished isn't a sync problem")
+        ], "neither a connection never finished nor a bank the user closed is a sync problem")
     }
 }

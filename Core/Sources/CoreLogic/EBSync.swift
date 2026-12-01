@@ -123,6 +123,7 @@ extension CoreLogic {
             in ctx: ModelContext, now: Date = .now
         ) async throws -> SyncResult {
             var result = SyncResult(connectionId: connection.id)
+            guard connection.status != .closed else { return result }
 
             try reapStaleRuns(in: ctx, now: now)
             guard connection.connector == .enablebanking else {
@@ -275,7 +276,7 @@ extension CoreLogic {
                         var out: [(Int, SyncResult)] = []
                         for i in indices {
                             let connection = all[i]
-                            if connection.status == .revoked || connection.status == .expired { continue }
+                            if [.revoked, .expired, .closed].contains(connection.status) { continue }
                             do {
                                 out.append((i, try await sync(connection: connection, api: api, in: ctx, now: now)))
                             } catch {
@@ -300,7 +301,7 @@ extension CoreLogic {
 
         // A sync of every connection in a few words: how many synced cleanly, what came in, and
         // each bank that needs the user, reconnections first. syncAll skips expired connections,
-        // so they're found by their status, not in the results.
+        // so they're found by their status, not in the results. A bank the user closed isn't news.
         public struct Report: Equatable, Sendable {
             public var synced = 0
             public var newTransactions = 0
@@ -315,7 +316,7 @@ extension CoreLogic {
                 .sorted { ($0.institutionName ?? "") < ($1.institutionName ?? "") }
             var report = Report()
             var failed: [String] = []
-            for connection in connections {
+            for connection in connections where connection.status != .closed {
                 let name = connection.institutionName ?? "A bank"
                 let result = byConnection[connection.id]
                 report.newTransactions += result?.transactionsInserted ?? 0
@@ -331,6 +332,18 @@ extension CoreLogic {
             }
             report.problems += failed
             return report
+        }
+
+        // Closing keeps the connection and its accounts, so their history stays; reopening
+        // lets the next sync find out whether the bank still answers.
+        @MainActor
+        public static func setClosed(
+            _ connection: Connection, _ closed: Bool, in ctx: ModelContext, now: Date = .now
+        ) throws {
+            connection.status = closed ? .closed : .active
+            if closed { connection.lastError = nil }
+            connection.updatedAt = now
+            try ctx.saveTouchingChanges()
         }
 
         public enum SyncError: Swift.Error, Equatable {
