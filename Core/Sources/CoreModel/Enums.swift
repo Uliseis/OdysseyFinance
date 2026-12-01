@@ -15,6 +15,8 @@ public enum ConnectionStatus: String, Codable, CaseIterable, Sendable {
     case expired
     case error
     case revoked
+    // The user left the bank: never synced again, while its accounts keep their history.
+    case closed
 }
 
 public enum Connector: String, Codable, CaseIterable, Sendable {

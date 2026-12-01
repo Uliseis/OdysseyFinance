@@ -382,19 +382,54 @@ final class EBSyncTests: XCTestCase {
         XCTAssertEqual(try ctx.fetch(FetchDescriptor<SyncRun>()).first?.status, .error)
     }
 
-    func testSyncAllSkipsRevokedAndExpired() async throws {
+    func testSyncAllSkipsRevokedExpiredAndClosed() async throws {
         let ctx = try S.makeContext()
         let active = makeConnection(ctx)
         let revoked = makeConnection(ctx)
         revoked.status = .revoked
         let expired = makeConnection(ctx)
         expired.status = .expired
+        let closed = makeConnection(ctx)
+        closed.status = .closed
         try ctx.save()
 
         let api = StubAPI(session: makeSession(uids: []))
         let results = await Sync.syncAll(api: api, in: ctx)
         XCTAssertEqual(results.count, 1)
         XCTAssertEqual(results[0].connectionId, active.id)
+    }
+
+    // A bank the user left is never asked again, even by a sync asked for by name.
+    func testAClosedConnectionIsNeverSynced() async throws {
+        let ctx = try S.makeContext()
+        let conn = makeConnection(ctx)
+        conn.status = .closed
+        try ctx.save()
+        let api = StubAPI(session: makeSession(uids: []))
+        api.sessionError = EnableBankingError(status: 400, body: "Account not found")
+
+        let result = try await Sync.sync(connection: conn, api: api, in: ctx)
+
+        XCTAssertEqual(result.errors, [])
+        XCTAssertEqual(try ctx.fetch(FetchDescriptor<SyncRun>()).count, 0)
+        XCTAssertEqual(conn.status, .closed)
+    }
+
+    func testClosingKeepsTheAccountsAndReopeningSyncsAgain() throws {
+        let ctx = try S.makeContext()
+        let conn = makeConnection(ctx)
+        conn.status = .error
+        conn.lastError = "Account not found"
+        let account = makeLinkedAccount(ctx, connection: conn)
+
+        try Sync.setClosed(conn, true, in: ctx)
+        XCTAssertEqual(conn.status, .closed)
+        XCTAssertNil(conn.lastError, "a closed bank's last failure is no longer news")
+        XCTAssertEqual(try ctx.fetch(FetchDescriptor<Account>()).map(\.id), [account.id])
+        XCTAssertEqual(account.connection?.id, conn.id)
+
+        try Sync.setClosed(conn, false, in: ctx)
+        XCTAssertEqual(conn.status, .active)
     }
 
     // Each bank answers after its own delay, with one account and one new row per connection.

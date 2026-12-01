@@ -143,7 +143,7 @@ private struct ConnectionRow: View {
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 4) {
                 StatusBadge(status: connection.status)
-                if let hint = ExpiryHint.make(connection.expiresAt) {
+                if connection.status != .closed, let hint = ExpiryHint.make(connection.expiresAt) {
                     Text(hint.label)
                         .font(.caption)
                         .foregroundStyle(hint.warn ? .orange : .secondary)
@@ -167,6 +167,7 @@ extension ConnectionStatus {
         case .active: .positiveAmount
         case .pending: .orange
         case .expired, .error, .revoked: .negativeAmount
+        case .closed: .secondary
         }
     }
 }
