@@ -53,12 +53,14 @@ struct SummaryCard: View {
                     .fontDesign(.rounded)
                     .foregroundStyle(Theme.amountColor(pnl))
                     .contentTransition(.numericText())
-                    if period == .all, let annual = vm.annualReturn {
-                        Text("\(InvestmentsModel.yearlyRate(annual.ratePerYear)) a year since \(Self.unbroken(annual.since)), money-weighted")
-                            .font(.footnote.weight(.semibold))
-                            .fontDesign(.rounded)
-                            .foregroundStyle(Theme.amountColor(annual.ratePerYear))
-                    }
+                }
+                if period == .all, let annual = vm.annualReturn {
+                    Text("\(InvestmentsModel.yearlyRate(annual.ratePerYear)) a year since \(Self.unbroken(annual.since)), money-weighted")
+                        .font(.footnote.weight(.semibold))
+                        .fontDesign(.rounded)
+                        .foregroundStyle(Theme.amountColor(annual.ratePerYear))
+                }
+                if gain != nil {
                     Text(gainCaption)
                         .font(.caption)
                         .foregroundStyle(.secondary)
