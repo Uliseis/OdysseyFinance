@@ -1,0 +1,343 @@
+import XCTest
+import SwiftData
+@testable import CoreLogic
+@testable import CoreModel
+
+// Importing Trading 212 statements as broker events. Synthetic statements only (Trading212Statement).
+@MainActor
+final class BrokerEventImportTests: XCTestCase {
+    private typealias B = CoreLogic.BrokerEvents
+    private typealias S = Trading212Statement
+    private let now = Date(timeIntervalSince1970: 1_900_000_000)
+
+    private func d(_ s: String) -> Decimal { Decimal(string: s)! }
+
+    // What the full statement needs: the days of its USD-wallet rows.
+    private let rates = [B.DayRate(day: "2030-01-04", currency: "USD", rate: Decimal(string: "1.08")!),
+                         B.DayRate(day: "2030-01-05", currency: "USD", rate: 2),
+                         B.DayRate(day: "2030-02-11", currency: "USD", rate: Decimal(string: "1.0907")!)]
+
+    private func makeAccount(_ ctx: ModelContext, source: String? = "t212", kind: AccountGroupKind = .investment) throws -> Account {
+        let group = AccountGroup(name: "Invest", kind: kind)
+        ctx.insert(group)
+        let account = Account(group: group, externalId: "t212", type: .broker, institution: "Broker", name: "Stocks",
+                              currency: "EUR", liveValueSource: source)
+        ctx.insert(account)
+        try ctx.save()
+        return account
+    }
+
+    private func events(_ ctx: ModelContext) throws -> [BrokerEvent] {
+        try ctx.fetch(FetchDescriptor<BrokerEvent>()).sorted { ($0.occurredAt, $0.importKey) < ($1.occurredAt, $1.importKey) }
+    }
+
+    private func event(_ ctx: ModelContext, _ key: String) throws -> BrokerEvent {
+        try XCTUnwrap(try events(ctx).first { $0.importKey == key }, key)
+    }
+
+    private func importError(_ body: () throws -> Void) -> B.ImportError? {
+        do {
+            try body()
+            return nil
+        } catch {
+            return error as? B.ImportError
+        }
+    }
+
+    private func count(_ s: B.ImportSummary, _ kind: BrokerEventKind) -> (new: Int, saved: Int)? {
+        s.counts.first { $0.kind == kind }.map { ($0.new, $0.alreadySaved) }
+    }
+
+    // MARK: - Saving
+
+    func test_everyRowBecomesAnEvent_withItsDerivedIdAndEuroAmount() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        let summary = try B.importStatements(csvs: [S.csv(S.newer, S.all)], ecbRates: rates, into: account, in: ctx, now: now)
+
+        let saved = try events(ctx)
+        XCTAssertEqual(saved.count, S.all.count)
+        XCTAssertEqual(Set(summary.inserted), Set(saved.map(\.id)))
+        XCTAssertEqual(summary.rows, S.all.count)
+        XCTAssertTrue(saved.allSatisfy { $0.id == B.recordId(accountId: account.id, importKey: $0.importKey) })
+        XCTAssertTrue(saved.allSatisfy { $0.account?.id == account.id && $0.source == "statement" && $0.createdAt == now })
+
+        let buy = try event(ctx, "t212:v1:EOF0000000001")
+        XCTAssertEqual(buy.kind, "buy")
+        XCTAssertEqual(buy.instrumentKey, "ZZA")
+        XCTAssertEqual(buy.isin, S.isinA)
+        XCTAssertEqual(buy.units, d("2.5"))
+        XCTAssertEqual(buy.amount, -100)
+        XCTAssertEqual(buy.amountEur, -100)
+        XCTAssertNil(buy.fxRateUsed)
+
+        // USD-wallet rows: cents of amount ÷ that day's ECB rate, rounded half up, with the rate kept.
+        let usdBuy = try event(ctx, "t212:v1:EOF0000000002")
+        XCTAssertEqual(usdBuy.currency, "USD")
+        XCTAssertEqual(usdBuy.amountEur, d("-92.59"))
+        XCTAssertEqual(usdBuy.fxRateUsed, d("1.08"))
+        let interest = try XCTUnwrap(saved.first { $0.kind == "interest" })
+        XCTAssertEqual(interest.amountEur, d("0.03"), "0.025 rounds half up")
+        XCTAssertEqual(interest.fxRateUsed, 2)
+
+        // A conversion is one event holding both legs; paid in euros it keeps them at face value.
+        let toUsd = try event(ctx, "t212:v1:AB12CD3")
+        XCTAssertEqual(toUsd.amountEur, -200)
+        XCTAssertEqual(toUsd.fxRateUsed, d("1.08"))
+        XCTAssertEqual(toUsd.counterAmount, d("215.68"))
+        XCTAssertEqual(toUsd.counterCurrency, "USD")
+        XCTAssertEqual(toUsd.fee, d("-0.32"))
+        let toEur = try event(ctx, "t212:v1:EF45GH6")
+        XCTAssertEqual(toEur.amountEur, d("-106.11"))
+        XCTAssertEqual(toEur.fxRateUsed, d("1.0907"))
+
+        let dividend = try XCTUnwrap(saved.first { $0.kind == "dividend" })
+        XCTAssertEqual(dividend.amountEur, d("0.85"))
+        XCTAssertEqual(dividend.withholdingTax, d("0.15"))
+        XCTAssertEqual(dividend.withholdingCurrency, "USD")
+        XCTAssertEqual(dividend.instrumentKey, "ZZA")
+        // A fee's ticker can be a company name: kept as reported, never a position key.
+        let fee = try XCTUnwrap(saved.first { $0.kind == "fee" })
+        XCTAssertEqual(fee.ticker, "Example B Holdings")
+        XCTAssertNil(fee.instrumentKey)
+        XCTAssertEqual(fee.amountEur, d("-0.02"))
+        let split = try event(ctx, "t212:v1:EOF0000000004")
+        XCTAssertEqual(split.kind, "splitOpen")
+        XCTAssertEqual(split.amount, 0)
+        XCTAssertEqual(split.amountEur, 0)
+    }
+
+    func test_theSummaryCountsEachKind_andChecksUnitsWalletsAndSplits() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        let s = try B.importStatements(csvs: [S.csv(S.older, S.all)], ecbRates: rates, into: account, in: ctx, now: now)
+
+        XCTAssertEqual(count(s, .buy)?.new, 2)
+        XCTAssertEqual(count(s, .conversion)?.new, 2)
+        XCTAssertEqual(count(s, .splitClose)?.new, 1)
+        XCTAssertEqual(count(s, .sell)?.new, 1)
+        XCTAssertEqual(s.units, [.init(key: "ZZA", before: 0, after: 15), .init(key: "ZZB", before: 0, after: 1)])
+        XCTAssertEqual(s.wallets.map(\.currency), ["EUR", "USD"])
+        XCTAssertEqual(s.wallets.first?.balance, d("806.77"))
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(s.wallets.first?.lowest), 0)
+        XCTAssertEqual(s.wallets.last?.balance, 0)
+        XCTAssertEqual(s.wallets.last?.lowest, 0)
+        XCTAssertTrue(s.negativeUnits.isEmpty)
+        XCTAssertTrue(s.splitMismatches.isEmpty)
+        XCTAssertTrue(s.isinsByTicker.isEmpty)
+        XCTAssertEqual(s.netPaidInEur, 950)
+        XCTAssertEqual(s.ratesUsed.map(\.day), ["2030-01-04", "2030-01-05", "2030-02-11"])
+    }
+
+    func test_theChecksNameWhatDoesNotAddUp() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        // No deposit, a sale before any buy, a split closing more than is held, and a later ISIN for ZZA.
+        var laterIsin = S.buyEur
+        laterIsin["ID"] = "EOF0000000099"
+        laterIsin["time"] = "2030-03-01 10:00:00"
+        laterIsin["ISIN"] = "ZZ00000000C3"
+        var close = S.splitClose
+        close["No. of shares"] = "3.0000000000"
+        var sellB = S.sellEur
+        sellB["Ticker"] = "ZZB"
+        sellB["ISIN"] = S.isinB
+        sellB["ID"] = "EOF0000000098"
+        sellB["time"] = "2030-01-02 10:00:00"
+        let s = try B.importStatements(
+            csvs: [S.csv(S.older, [sellB, S.buyEur, close, S.splitOpen, laterIsin, S.toUsd, S.buyUsd, S.buyUsd.merging(
+                ["ID": "EOF0000000097", "time": "2030-01-06 10:00:00", "Total": "200.00"]) { $1 }])],
+            ecbRates: rates + [.init(day: "2030-01-06", currency: "USD", rate: d("1.08"))], into: account, in: ctx, now: now)
+        XCTAssertEqual(s.negativeUnits, ["ZZB"])
+        XCTAssertEqual(s.splitMismatches, ["ZZA"])
+        XCTAssertEqual(s.isinsByTicker, ["ZZA": [S.isinA, "ZZ00000000C3"]])
+        let eur = try XCTUnwrap(s.wallets.first { $0.currency == "EUR" })
+        XCTAssertLessThan(eur.lowest, 0)
+        let usd = try XCTUnwrap(s.wallets.first { $0.currency == "USD" })
+        XCTAssertEqual(usd.lowest, d("115.68") - 200)
+        XCTAssertEqual(usd.lowestAt, CoreLogic.Trading212CSV.parseTime("2030-01-06 10:00:00"))
+    }
+
+    // MARK: - Idempotency
+
+    func test_importingTheSameStatementAgain_addsNothing() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        let csv = S.csv(S.newer, S.all)
+        try B.importStatements(csvs: [csv], ecbRates: rates, into: account, in: ctx, now: now)
+        let again = try B.importStatements(csvs: [csv], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(again.inserted, [])
+        XCTAssertEqual(again.counts.map(\.new).reduce(0, +), 0)
+        XCTAssertEqual(again.counts.map(\.alreadySaved).reduce(0, +), S.all.count)
+        XCTAssertEqual(try events(ctx).count, S.all.count)
+        XCTAssertEqual(again.units.map(\.after), again.units.map(\.before))
+    }
+
+    func test_overlappingFiles_countTheSharedRowOnce() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        var interest = S.interestUsd
+        interest["Currency (Total)"] = "EUR"
+        // The cash-only year has the deposit; both have the same interest row (same ID).
+        let a = S.csv(S.cashOnly, [S.deposit, interest])
+        let b = S.csv(S.older, [interest, S.buyEur, S.dividend])
+        let s = try B.importStatements(csvs: [a, b], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(s.inserted.count, 4)
+        XCTAssertEqual(count(s, .interest)?.new, 1)
+        XCTAssertEqual(count(s, .deposit)?.new, 1)
+        XCTAssertEqual(try events(ctx).count, 4)
+
+        let later = try B.importStatements(csvs: [b], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(later.inserted, [])
+        XCTAssertEqual(count(later, .dividend)?.saved, 1)
+    }
+
+    // The id is derived from the key, so inserting it again would silently overwrite: an event
+    // deleted since comes back once, with the same id.
+    func test_aDeletedEvent_comesBackOnceWithTheSameId() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        let csv = S.csv(S.newer, S.all)
+        try B.importStatements(csvs: [csv], ecbRates: rates, into: account, in: ctx, now: now)
+        let gone = try event(ctx, "t212:v1:EOF0000000002")
+        let id = gone.id
+        ctx.delete(gone)
+        try ctx.save()
+
+        let again = try B.importStatements(csvs: [csv], ecbRates: rates, into: account, in: ctx, now: now)
+        XCTAssertEqual(again.inserted, [id])
+        XCTAssertEqual(try events(ctx).filter { $0.importKey == "t212:v1:EOF0000000002" }.map(\.id), [id])
+        XCTAssertEqual(try events(ctx).count, S.all.count)
+    }
+
+    // MARK: - Refusals
+
+    func test_aUSDRowWithoutARate_isRefusedNamingTheDays_andNothingIsWritten() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        let error = importError {
+            try B.importStatements(csvs: [S.csv(S.newer, S.all)], ecbRates: [rates[0]], into: account, in: ctx, now: now)
+        }
+        XCTAssertEqual(error, .missingRates(["2030-01-05 USD", "2030-02-11 USD"]))
+        XCTAssertTrue(try events(ctx).isEmpty)
+    }
+
+    func test_aRowThatDiffersFromTheSavedOne_isRefused() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        try B.importStatements(csvs: [S.csv(S.newer, [S.deposit, S.buyEur])], ecbRates: [], into: account, in: ctx, now: now)
+        var restated = S.buyEur
+        restated["Total"] = "101.00"
+        let error = importError {
+            try B.importStatements(csvs: [S.csv(S.newer, [restated, S.sellEur])], ecbRates: [], into: account, in: ctx, now: now)
+        }
+        XCTAssertEqual(error, .changedRows(["t212:v1:EOF0000000001"]))
+        XCTAssertEqual(try events(ctx).count, 2)
+        XCTAssertEqual(try event(ctx, "t212:v1:EOF0000000001").amount, -100)
+    }
+
+    // An event with the derived id, saved without its account (synced before it, say), counts as saved.
+    func test_anEventFoundByItsIdOutsideTheAccount_isNeverOverwritten() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        let key = "t212:v1:EOF0000000001"
+        ctx.insert(BrokerEvent(id: B.recordId(accountId: account.id, importKey: key), kind: "buy", occurredAt: now,
+                               ticker: "ZZA", units: d("2.5"), amount: -99, currency: "EUR", source: "statement", importKey: key))
+        try ctx.save()
+        let error = importError {
+            try B.importStatements(csvs: [S.csv(S.newer, [S.buyEur])], ecbRates: [], into: account, in: ctx, now: now)
+        }
+        XCTAssertEqual(error, .changedRows([key]))
+        XCTAssertEqual(try events(ctx).map(\.amount), [-99])
+    }
+
+    func test_filesThatDisagreeOnARow_areRefused() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        var restated = S.deposit
+        restated["Total"] = "999.00"
+        let error = importError {
+            try B.importStatements(csvs: [S.csv(S.cashOnly, [S.deposit]), S.csv(S.older, [restated])],
+                                   ecbRates: [], into: account, in: ctx, now: now)
+        }
+        XCTAssertEqual(error, .conflictingRows(["t212:v1:00000000-aaaa-4000-8000-000000000001"]))
+        XCTAssertTrue(try events(ctx).isEmpty)
+    }
+
+    func test_anUnreadableFile_isNamedByItsPlace() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        var odd = S.deposit
+        odd["Action"] = "Spin-off"
+        let error = importError {
+            try B.importStatements(csvs: [S.csv(S.cashOnly, [S.deposit]), S.csv(S.older, [odd])],
+                                   ecbRates: [], into: account, in: ctx, now: now)
+        }
+        XCTAssertEqual(error, .unreadable(file: 2, .unknownAction(line: 2, "Spin-off")))
+    }
+
+    func test_aConversionBetweenTwoForeignCurrencies_isRefused() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        var odd = S.toUsd
+        odd["Currency (Currency conversion from amount)"] = "GBP"
+        let error = importError {
+            try B.importStatements(csvs: [S.csv(S.older, [odd])], ecbRates: [], into: account, in: ctx, now: now)
+        }
+        XCTAssertEqual(error, .unsupportedConversions(["t212:v1:AB12CD3"]))
+    }
+
+    func test_onlyALiveTrading212InvestmentAccountWithoutFundTrades_takesStatements() throws {
+        let csv = S.csv(S.cashOnly, [S.deposit])
+        func refusal(_ setUp: (ModelContext) throws -> Account) throws -> B.ImportError? {
+            let ctx = try TransferTestSupport.makeContext()
+            let account = try setUp(ctx)
+            let error = importError { try B.importStatements(csvs: [csv], ecbRates: [], into: account, in: ctx, now: now) }
+            XCTAssertFalse(try events(ctx).contains { $0.source == "statement" })
+            return error
+        }
+        XCTAssertEqual(try refusal { try makeAccount($0, kind: .cash) }, .notInvestmentAccount)
+        XCTAssertEqual(try refusal { ctx in
+            let account = try makeAccount(ctx)
+            account.archived = true
+            return account
+        }, .archived)
+        XCTAssertEqual(try refusal { try makeAccount($0, source: "funds") }, .notTrading212)
+        XCTAssertEqual(try refusal { try makeAccount($0, source: nil) }, .notTrading212)
+        XCTAssertEqual(try refusal { ctx in
+            let account = try makeAccount(ctx)
+            ctx.insert(FundTrade(account: account, isin: "ZZ0000000A00", tradeDate: now, side: .buy, units: 1, amountEur: 10))
+            try ctx.save()
+            return account
+        }, .hasFundTrades)
+        // Matching statement rows against the API's comes with the API sync.
+        XCTAssertEqual(try refusal { ctx in
+            let account = try makeAccount(ctx)
+            ctx.insert(BrokerEvent(id: UUID(), account: account, kind: "interest", occurredAt: now, amount: 1, currency: "EUR",
+                                   source: "api", importKey: "t212:v1:api-row"))
+            try ctx.save()
+            return account
+        }, .apiEventsPresent)
+    }
+
+    // MARK: - ECB rates
+
+    func test_ratesNeeded_areTheDaysOfRowsTouchingAForeignWallet() throws {
+        XCTAssertEqual(try B.ratesNeeded(csvs: [S.csv(S.newer, S.all), S.csv(S.cashOnly, S.cash)]).map { "\($0.day) \($0.currency)" },
+                       ["2030-01-04 USD", "2030-01-05 USD", "2030-02-11 USD"])
+        XCTAssertEqual(try B.ratesNeeded(csvs: [S.csv(S.older, [S.deposit, S.buyEur, S.dividend, S.adrFee])]), [])
+    }
+
+    func test_eachDayTakesTheLastRatePublishedOnOrBeforeIt() {
+        func day(_ s: String) -> Date { FX.isoDayToDate(s)! }
+        let published = [EcbRate(date: day("2030-01-03"), currency: "USD", rate: d("1.10")),
+                         EcbRate(date: day("2030-01-02"), currency: "USD", rate: d("1.09")),
+                         EcbRate(date: day("2030-01-03"), currency: "GBP", rate: d("0.85"))]
+        let needs = [B.CurrencyDay(day: "2030-01-01", currency: "USD"), B.CurrencyDay(day: "2030-01-02", currency: "USD"),
+                     B.CurrencyDay(day: "2030-01-05", currency: "USD"), B.CurrencyDay(day: "2030-01-05", currency: "JPY")]
+        XCTAssertEqual(B.dayRates(for: needs, from: published), [
+            .init(day: "2030-01-02", currency: "USD", rate: d("1.09")),
+            .init(day: "2030-01-05", currency: "USD", rate: d("1.10")),
+        ])
+    }
+}
