@@ -28,6 +28,8 @@ extension CoreLogic {
         public enum ImportError: Error, Equatable {
             case notInvestmentAccount
             case archived
+            // Valued from Trading 212, whose history is broker events (D21).
+            case trading212Account
             // ISINs held today with neither a done order in the export nor a saved trade: bought
             // before its window, so the export is incomplete.
             case heldWithoutOrders([String])
@@ -55,6 +57,7 @@ extension CoreLogic {
         ) throws -> ImportSummary {
             guard account.group?.kind == .investment else { throw ImportError.notInvestmentAccount }
             guard !account.archived else { throw ImportError.archived }
+            guard account.liveValueSource != InvestmentRefresh.trading212Source else { throw ImportError.trading212Account }
             let parsed = try MyInvestorOrdersCSV.parse(ordersCSV)
             let movements = try MyInvestorMovementsCSV.parse(movementsCSV)
             let existing = try savedTrades(of: account, in: ctx)

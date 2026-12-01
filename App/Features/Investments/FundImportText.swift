@@ -42,6 +42,8 @@ enum FundImportText {
                 return "Only an investment account can hold fund orders."
             case .archived:
                 return "This account is archived. Unarchive it before importing."
+            case .trading212Account:
+                return "This account is valued from Trading 212, so its history comes from Trading 212’s statements, not fund orders."
             case .heldWithoutOrders(let isins):
                 return "The orders export has no finished order for \(funds(isins)) and none is saved, so the units entered for it can't be explained. Leave them empty until an order is finished, or export the orders from the very first one."
             case .unreadableFunds(let noReading, let ambiguous):

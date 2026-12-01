@@ -410,6 +410,22 @@ final class FundTradesTests: XCTestCase {
         XCTAssertEqual(try saved(ctx).count, 0)
     }
 
+    // Its history is broker events (D21); fund trades there would mix two ledgers.
+    func testATrading212AccountIsRefused() throws {
+        let ctx = try S.makeContext()
+        let acc = try makeInvestmentAccount(ctx)
+        acc.liveValueSource = CoreLogic.InvestmentRefresh.trading212Source
+        try ctx.save()
+
+        let error = importError {
+            try T.importOrders(ordersCSV: firstExport, movementsCSV: firstCash,
+                               heldUnits: [a: 18, b: 5], into: acc, in: ctx)
+        }
+
+        XCTAssertEqual(error, .trading212Account)
+        XCTAssertEqual(try saved(ctx).count, 0)
+    }
+
     // A store opened read-only lets the import run up to its save, which then throws.
     func testAFailedSaveLeavesNoInsertedTradesCorrectionsOrSwitchGroupsPending() throws {
         let url = FileManager.default.temporaryDirectory
