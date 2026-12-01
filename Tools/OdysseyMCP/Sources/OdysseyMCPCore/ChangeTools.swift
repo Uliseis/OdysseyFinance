@@ -318,7 +318,10 @@ extension ToolCatalog {
             return rates
         }
         do {
-            return try await ecbRates()
+            let rates = try await ecbRates()
+            // A page that parses to nothing (an error page, say) is no answer either.
+            guard !rates.isEmpty else { throw ArgumentError("the answer held no rates") }
+            return rates
         } catch {
             throw ArgumentError("Couldn't fetch the ECB's reference rates (\(error)). Try again, or download "
                 + "\(FX.ecbFullURL.absoluteString) and pass its path as ecbXmlPath")
