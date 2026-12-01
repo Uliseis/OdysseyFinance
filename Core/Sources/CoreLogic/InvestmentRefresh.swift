@@ -669,9 +669,10 @@ extension CoreLogic {
                     unreadable = "no fund prices are fetched today"
                 }
             }
-            // One that waited behind another past midnight UTC, or a clock set back, can start with
-            // an earlier day: the later day already counted stays, so its count is never reset.
-            if let day = cache.requestDay, day > today { return (cache, unreadable, day) }
+            // One that waited behind another past midnight UTC starts with the day before: the next
+            // day already counted stays, so its count isn't reset. A day further ahead was left by
+            // a clock set forward, and today starts again.
+            if let day = cache.requestDay, Funds.days(from: today, to: day) == 1 { return (cache, unreadable, day) }
             if cache.requestDay != today {
                 cache.requestDay = today
                 cache.requestCount = 0

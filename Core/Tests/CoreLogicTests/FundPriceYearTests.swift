@@ -434,6 +434,32 @@ final class FundPriceYearTests: XCTestCase {
         XCTAssertEqual(cache.cache.yearAttempts[a], day(14))
     }
 
+    // Left by a clock set forward and corrected since: only the next day is a run that waited
+    // past midnight, so a day further ahead starts again from today.
+    func testARequestDayFarAheadIsResetAndItsFundsFetchedAgain() async throws {
+        let ctx = try S.makeContext()
+        let acc = try makeAccount(ctx)
+        let ahead = cal.date(byAdding: .day, value: 30, to: day(13))!
+        let cached = [4, 5, 6, 7, 8, 11]
+        cache.cache.funds[a] = Entry(name: "Example Fund A", currency: "EUR", price: 7, priceDay: day(11), fetchedDay: ahead,
+                                     history: cached.map { .init(date: day($0), priceEur: 7) })
+        cache.cache.funds[b] = Entry(name: "Example Fund B", currency: "EUR", price: 2, priceDay: day(11), fetchedDay: ahead,
+                                     history: cached.map { .init(date: day($0), priceEur: 2) })
+        cache.cache.requestDay = ahead
+        cache.cache.requestCount = R.fundRequestsPerDay
+        source.series[a] = nil
+        source.quotes[a] = FundQuote(isin: a, day: day(12), price: d("7.05"), currency: "EUR")
+
+        let outcome = await run(ctx)
+
+        XCTAssertEqual(outcome.updated, [acc.id], "\(outcome.failures)")
+        XCTAssertEqual(source.latests, [a, b])
+        XCTAssertEqual(cache.cache.requestDay, day(13))
+        XCTAssertEqual(cache.cache.requestCount, 2)
+        XCTAssertEqual(cache.cache.funds[a]?.fetchedDay, day(13))
+        XCTAssertEqual(cache.cache.funds[a]?.history.map(\.date), (cached + [12]).map { day($0) })
+    }
+
     func testARefreshAfterTheYearKeepsItsDays() async throws {
         let ctx = try S.makeContext()
         _ = try makeAccount(ctx)
