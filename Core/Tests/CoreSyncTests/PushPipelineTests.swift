@@ -266,6 +266,54 @@ final class PushPipelineTests: XCTestCase {
         XCTAssertNil(ModelSnapshots.find(fundTrade: trade.id, in: ctxB))
     }
 
+    func test_pendingChanges_enqueuesCascadeDeletedBrokerEvents() throws {
+        let ctx = try makeContext()
+        let acc = ModelSnapshots.insertOrUpdate(Build.account(), in: ctx)
+        let events = [
+            ModelSnapshots.insertOrUpdate(Build.brokerEvent(accountId: acc.id), in: ctx),
+            ModelSnapshots.insertOrUpdate(Build.brokerEvent(accountId: acc.id), in: ctx),
+        ]
+        try ctx.save()
+
+        let changes = PushPipeline.pendingChanges(inserted: [], updated: [], deleted: [acc])
+        let deletedNames: [String] = changes.compactMap {
+            if case .deleteRecord(let rid) = $0 { return rid.recordName } else { return nil }
+        }
+        for event in events {
+            XCTAssertTrue(deletedNames.contains(event.id.uuidString), "cascade child broker event must be enqueued for deletion")
+        }
+    }
+
+    func test_brokerEvent_pushThenPull_linksAccountAndDeletes() throws {
+        let ctxA = try makeContext()
+        let ctxB = try makeContext()
+        let accSnap = Build.account()
+        let eventSnap = Build.brokerEvent(accountId: accSnap.id, updatedAt: Build.later)
+        ModelSnapshots.insertOrUpdate(accSnap, in: ctxA)
+        let event = ModelSnapshots.insertOrUpdate(eventSnap, in: ctxA)
+        try ctxA.save()
+
+        let saves = PushPipeline.allLocalSaves(in: ctxA)
+        XCTAssertTrue(saves.contains {
+            if case .saveRecord(let id) = $0 { return id.recordName == event.id.uuidString } else { return false }
+        })
+        let records = try [accSnap.id, event.id].map {
+            try XCTUnwrap(PushPipeline.buildRecord(for: SyncZone.recordID(for: $0), in: ctxA))
+        }
+        XCTAssertEqual(records.last?.recordType, RecordType.brokerEvent)
+
+        // Child first, so the pull's dependency order has to put the account ahead of it.
+        let report = try PullPipeline.apply(modifications: records.reversed(), deletions: [], in: ctxB)
+        XCTAssertEqual(report.inserted, 2)
+        let mirrored = try XCTUnwrap(ModelSnapshots.find(brokerEvent: event.id, in: ctxB))
+        XCTAssertEqual(ModelSnapshots.snapshot(mirrored), eventSnap)
+        XCTAssertEqual(ModelSnapshots.find(account: accSnap.id, in: ctxB)?.brokerEvents.map(\.id), [event.id])
+
+        let deletion = PullDeletion(recordID: SyncZone.recordID(for: event.id), recordType: RecordType.brokerEvent)
+        XCTAssertEqual(try PullPipeline.apply(modifications: [], deletions: [deletion], in: ctxB).deleted, 1)
+        XCTAssertNil(ModelSnapshots.find(brokerEvent: event.id, in: ctxB))
+    }
+
     // System fields (recordID + zone + change tag) round-trip through SyncRecordStore so
     // buildRecord can reuse the change tag.
     func test_syncRecordStore_roundTripsSystemFields() throws {

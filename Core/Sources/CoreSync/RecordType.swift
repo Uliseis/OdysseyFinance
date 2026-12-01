@@ -13,5 +13,6 @@ public enum RecordType {
     public static let sharedExpenseGroup = "SharedExpenseGroup"
     public static let portfolioValuation = "PortfolioValuation"
     public static let fundTrade = "FundTrade"
+    public static let brokerEvent = "BrokerEvent"
     public static let syncRun = "SyncRun"
 }

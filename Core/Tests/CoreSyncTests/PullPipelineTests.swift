@@ -329,6 +329,35 @@ final class PullPipelineTests: XCTestCase {
         XCTAssertNil(ModelSnapshots.find(connection: conn.id, in: ctx))
     }
 
+    func test_brokerEvent_insertThenLastWriterWins() throws {
+        let ctx = try makeContext()
+        let original = Build.brokerEvent(accountId: nil, updatedAt: Build.epoch)
+        XCTAssertEqual(try PullPipeline.apply(
+            modifications: [RecordCoding.encode(original)], deletions: [], in: ctx).inserted, 1)
+        XCTAssertEqual(ModelSnapshots.find(brokerEvent: original.id, in: ctx).map(ModelSnapshots.snapshot), original)
+
+        func edit(amountEur: String, at clock: Date) -> CKRecord {
+            RecordCoding.encode(Build.brokerEvent(
+                id: original.id, accountId: nil, amountEur: Decimal(string: amountEur), updatedAt: clock))
+        }
+        let newer = Build.later
+        XCTAssertEqual(try PullPipeline.apply(
+            modifications: [edit(amountEur: "-113.30", at: newer)], deletions: [], in: ctx).updatedRemote, 1)
+        XCTAssertEqual(ModelSnapshots.find(brokerEvent: original.id, in: ctx)?.amountEur, Decimal(string: "-113.30"))
+
+        XCTAssertEqual(try PullPipeline.apply(
+            modifications: [edit(amountEur: "-1.00", at: Build.epoch)], deletions: [], in: ctx).keptLocal, 1)
+        let kept = try XCTUnwrap(ModelSnapshots.find(brokerEvent: original.id, in: ctx))
+        XCTAssertEqual(kept.amountEur, Decimal(string: "-113.30"))
+        XCTAssertEqual(kept.updatedAt, newer)
+
+        XCTAssertEqual(try PullPipeline.apply(
+            modifications: [],
+            deletions: [PullDeletion(recordID: SyncZone.recordID(for: original.id), recordType: RecordType.brokerEvent)],
+            in: ctx).deleted, 1)
+        XCTAssertNil(ModelSnapshots.find(brokerEvent: original.id, in: ctx))
+    }
+
     func test_unknownRecordType_skipped() throws {
         let ctx = try makeContext()
         let bogus = CKRecord(

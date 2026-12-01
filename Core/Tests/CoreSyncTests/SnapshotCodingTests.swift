@@ -26,6 +26,7 @@ final class SnapshotCodingTests: XCTestCase {
         try roundTrip(Build.sharedExpenseGroup())
         try roundTrip(Build.portfolioValuation())
         try roundTrip(Build.fundTrade())
+        try roundTrip(Build.brokerEvent())
         try roundTrip(Build.syncRun())
     }
 

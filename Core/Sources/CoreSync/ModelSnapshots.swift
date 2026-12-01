@@ -713,6 +713,75 @@ public enum ModelSnapshots {
         return m
     }
 
+    // MARK: - BrokerEvent
+
+    @MainActor
+    public static func find(brokerEvent id: UUID, in ctx: ModelContext) -> BrokerEvent? {
+        (try? ctx.fetch(FetchDescriptor<BrokerEvent>(
+            predicate: #Predicate { $0.id == id }
+        )))?.first
+    }
+
+    @MainActor
+    public static func snapshot(_ m: BrokerEvent) -> BrokerEventSnapshot {
+        BrokerEventSnapshot(
+            id: m.id, accountId: m.account?.id,
+            kind: m.kind, occurredAt: m.occurredAt,
+            instrumentKey: m.instrumentKey, ticker: m.ticker, isin: m.isin, name: m.name,
+            units: m.units, amount: m.amount, currency: m.currency,
+            amountEur: m.amountEur, fxRateUsed: m.fxRateUsed,
+            counterAmount: m.counterAmount, counterCurrency: m.counterCurrency,
+            fee: m.fee, feeCurrency: m.feeCurrency,
+            withholdingTax: m.withholdingTax, withholdingCurrency: m.withholdingCurrency,
+            source: m.source, importKey: m.importKey,
+            createdAt: m.createdAt, updatedAt: m.updatedAt
+        )
+    }
+
+    @MainActor
+    public static func apply(_ s: BrokerEventSnapshot, to m: BrokerEvent, in ctx: ModelContext) {
+        m.account = s.accountId.flatMap { find(account: $0, in: ctx) }
+        m.kind = s.kind
+        m.occurredAt = s.occurredAt
+        m.instrumentKey = s.instrumentKey
+        m.ticker = s.ticker
+        m.isin = s.isin
+        m.name = s.name
+        m.units = s.units
+        m.amount = s.amount
+        m.currency = s.currency
+        m.amountEur = s.amountEur
+        m.fxRateUsed = s.fxRateUsed
+        m.counterAmount = s.counterAmount
+        m.counterCurrency = s.counterCurrency
+        m.fee = s.fee
+        m.feeCurrency = s.feeCurrency
+        m.withholdingTax = s.withholdingTax
+        m.withholdingCurrency = s.withholdingCurrency
+        m.source = s.source
+        m.importKey = s.importKey
+        m.createdAt = s.createdAt
+        m.updatedAt = s.updatedAt
+    }
+
+    @MainActor
+    public static func insertOrUpdate(_ s: BrokerEventSnapshot, in ctx: ModelContext) -> BrokerEvent {
+        if let existing = find(brokerEvent: s.id, in: ctx) {
+            apply(s, to: existing, in: ctx)
+            return existing
+        }
+        let m = BrokerEvent(
+            id: s.id, account: nil,
+            kind: s.kind, occurredAt: s.occurredAt,
+            amount: s.amount, currency: s.currency,
+            source: s.source, importKey: s.importKey,
+            createdAt: s.createdAt, updatedAt: s.updatedAt
+        )
+        ctx.insert(m)
+        apply(s, to: m, in: ctx)
+        return m
+    }
+
     // MARK: - SyncRun
 
     @MainActor

@@ -205,6 +205,28 @@ enum Build {
         )
     }
 
+    // Every field set; units carry ten decimals, as a broker's share fractions do.
+    static func brokerEvent(
+        id: UUID = UUID(),
+        accountId: UUID? = UUID(),
+        amountEur: Decimal? = Decimal(string: "-113.27"),
+        updatedAt: Date = epoch
+    ) -> BrokerEventSnapshot {
+        BrokerEventSnapshot(
+            id: id, accountId: accountId,
+            kind: BrokerEventKind.buy.rawValue, occurredAt: epoch.addingTimeInterval(45),
+            instrumentKey: "ZZZ", ticker: "ZZZ_US_EQ", isin: "ZZ0000000A00", name: "Example Corp",
+            units: Decimal(string: "1.2345678901")!,
+            amount: Decimal(string: "-123.45")!, currency: "USD",
+            amountEur: amountEur, fxRateUsed: Decimal(string: "1.0899"),
+            counterAmount: Decimal(string: "54.32"), counterCurrency: "USD",
+            fee: Decimal(string: "-0.08"), feeCurrency: "USD",
+            withholdingTax: Decimal(string: "0.15"), withholdingCurrency: "USD",
+            source: "statement", importKey: "test:v1:A1",
+            createdAt: epoch, updatedAt: updatedAt
+        )
+    }
+
     static func syncRun(
         id: UUID = UUID(),
         startedAt: Date = epoch
