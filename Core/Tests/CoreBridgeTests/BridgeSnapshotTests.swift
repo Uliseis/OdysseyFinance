@@ -154,6 +154,19 @@ final class BridgeSnapshotTests: XCTestCase {
         XCTAssertEqual(state.cycleStartDay, 20)
         XCTAssertNil(state.claude)
         XCTAssertNil(state.cycleOneOffStarts)
+        XCTAssertNil(state.trading212Reading)
+    }
+
+    func test_appState_carriesTheTrading212ReadingWithTenDecimalUnits() throws {
+        let reading = CoreLogic.T212Reading(
+            takenAt: BridgeFixture.now, summary: .init(total: Decimal(string: "120.50")!, cash: 20, invested: 100),
+            positions: [.init(apiTicker: "ZZA_US_EQ", isin: "ZZ0000000A00", name: "Example A", currency: "USD",
+                              quantity: Decimal(string: "1.2345678901")!, averagePricePaid: Decimal(string: "80.1"),
+                              currentPrice: Decimal(string: "88.25"), currentValueEur: Decimal(string: "100.50")!,
+                              totalCostEur: 90)])
+        let state = BridgeAppState(trading212Reading: reading)
+        let decoded = try BridgeCoding.decoder().decode(BridgeAppState.self, from: BridgeCoding.encoder().encode(state))
+        XCTAssertEqual(decoded.trading212Reading, reading)
     }
 
     func test_appStateCycle_includesOneOffStarts() throws {

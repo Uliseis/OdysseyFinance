@@ -238,6 +238,104 @@ public enum BridgeQueries {
         public var lowestOn: Date
     }
 
+    // A Trading 212 account's stocks rebuilt first in first out from its broker events, and where
+    // its P&L comes from (D22). Everything counts events up to the reading, or the latest Trading
+    // 212 valuation without one.
+    public struct Trading212Positions: Codable, Sendable {
+        public var accountId: UUID
+        public var account: String
+        public var liveValueSource: String?
+        public var events: Int
+        // The positions reading the phone sent; nil without one.
+        public var readingTakenAt: Date?
+        public var stocks: [StockLine]
+        public var wallets: [WalletLine]
+        public var breakdown: PnlBreakdown?
+        // Why there is no breakdown.
+        public var breakdownProblem: String?
+        // The events of the stock asked for, in the order the broker applied them.
+        public var instrumentEvents: [StockEventLine]?
+    }
+
+    public struct StockLine: Codable, Sendable {
+        // The statement's ticker, which survives an ISIN change.
+        public var instrumentKey: String
+        public var name: String?
+        public var isin: String?
+        public var held: Bool
+        public var units: Decimal
+        // First-in-first-out cost of the units still held.
+        public var costEur: Decimal
+        public var averagePriceEur: Decimal?
+        // From the reading; nil without one.
+        public var valueEur: Decimal?
+        public var unrealisedEur: Decimal?
+        public var realisedEur: Decimal
+        // Net of withholding.
+        public var dividendsEur: Decimal
+    }
+
+    public struct WalletLine: Codable, Sendable {
+        public var currency: String
+        public var balance: Decimal
+        // At the latest ECB rate; nil when there is none.
+        public var balanceEur: Decimal?
+    }
+
+    // P&L = unrealised + realised + dividends + interest − fees + currency effect + paid-in
+    // difference + not explained; not explained = value check + cash check.
+    public struct PnlBreakdown: Codable, Sendable {
+        // reading: per stock, from the phone's positions reading. account: from the latest
+        // Trading 212 valuation (its market value less its cash is the positions' value).
+        public var mode: String
+        public var asOf: Date
+        public var pnlEur: Decimal
+        public var unrealisedEur: Decimal
+        public var realisedEur: Decimal
+        public var dividendsEur: Decimal
+        public var interestEur: Decimal
+        public var feesEur: Decimal
+        public var currencyEffectEur: Decimal
+        public var paidInDifferenceEur: Decimal
+        public var notExplainedEur: Decimal
+        // Deposits less withdrawals per the broker, and the app's cost basis.
+        public var netPaidInEur: Decimal
+        public var costBasisEur: Decimal
+        public var valueCheckEur: Decimal
+        public var cashCheckEur: Decimal
+        // Non-euro cash is valued at the latest ECB rate, so the cash check carries Trading 212's own rate difference.
+        public var cashCheckIncludesRateDifference: Bool
+        // The summary's total less its positions and cash; shown, not summed.
+        public var readingsCheckEur: Decimal?
+        public var units: [UnitsLine]
+        // The checks that aren't zero: value, readings, cash, paidIn, units.
+        public var failing: [String]
+    }
+
+    public struct UnitsLine: Codable, Sendable {
+        public var instrumentKey: String
+        public var ledgerUnits: Decimal
+        public var readingUnits: Decimal
+        public var matches: Bool
+    }
+
+    public struct StockEventLine: Codable, Sendable {
+        public var importKey: String
+        public var kind: String
+        public var occurredAt: Date
+        // As reported on the row.
+        public var ticker: String?
+        public var isin: String?
+        public var units: Decimal?
+        public var amount: Decimal
+        public var currency: String
+        public var amountEur: Decimal
+        // Sales: proceeds less first-in-first-out cost.
+        public var realisedEur: Decimal?
+        public var withholdingTax: Decimal?
+        public var withholdingCurrency: String?
+    }
+
     public static let detectWindowDays = 3
 }
 
@@ -459,6 +557,82 @@ extension BridgeReplica {
                       averagePriceEur: p.averagePriceEur.map { rounded($0, places: 4) }, realisedGainEur: toCents(p.realisedGainEur))
             },
             switches: switches, cash: cash)
+    }
+
+    // The reading counts only for the account valued from Trading 212.
+    public func trading212Positions(accountId: UUID, instrumentKey: String? = nil, now: Date) throws -> BridgeQueries.Trading212Positions {
+        typealias Reconciliation = CoreLogic.Trading212Reconciliation
+        guard let account = try ctx.fetch(FetchDescriptor<Account>(predicate: #Predicate { $0.id == accountId })).first else {
+            throw BridgeError.notFound("account \(accountId)")
+        }
+        let source = CoreLogic.InvestmentRefresh.trading212Source
+        let events = try CoreLogic.BrokerEvents.events(for: account, in: ctx)
+        let reading = account.liveValueSource == source ? snapshot.appState.trading212Reading : nil
+        let valuations = try CoreLogic.Investments.listValuations(for: [accountId], in: ctx)
+        let latest = valuations.last { $0.notes?.hasPrefix("auto: \(source)") == true }
+        let asOf = reading?.takenAt ?? latest?.asOf
+        let ledger = try CoreLogic.Stocks.ledger(events, through: asOf)
+        var rates: [String: Decimal] = [:]
+        for currency in ledger.wallets.keys where currency != "EUR" {
+            rates[currency] = try FX.getRate(date: asOf ?? now, currency: currency, in: ctx)
+        }
+
+        let metrics = CoreLogic.Investments.computeAccountMetrics(
+            bases: [CoreLogic.Investments.basis(for: account)], valuations: valuations,
+            legs: try CoreLogic.Investments.listContributionLegs(for: [accountId], in: ctx), now: now)[accountId]
+        var breakdown: Reconciliation.Breakdown?
+        var problem: String?
+        if let pnl = metrics?.pnlEur, let costBasis = metrics?.costBasisEur {
+            do {
+                breakdown = try Reconciliation.breakdown(
+                    events: events, reading: reading,
+                    valuation: latest.map { .init(asOf: $0.asOf, marketValueEur: $0.marketValueEur, cashValueEur: $0.cashValueEur) },
+                    pnlEur: pnl, costBasisEur: costBasis, rates: rates)
+            } catch {
+                problem = "\(error)"
+            }
+        } else {
+            problem = "\(account.displayName) has no cost-basis opening, so it has no P&L to explain"
+        }
+
+        let stocks: [(position: CoreLogic.Stocks.Position, valueEur: Decimal?)] =
+            breakdown?.stocks.map { ($0.position, $0.valueEur) } ?? ledger.positions.map { ($0, nil) }
+        let realised = Dictionary(ledger.sales.map { ($0.importKey, $0.realisedEur) }, uniquingKeysWith: +)
+        return .init(
+            accountId: accountId, account: account.displayName, liveValueSource: account.liveValueSource,
+            events: events.count, readingTakenAt: reading?.takenAt,
+            stocks: stocks.map { p, value in
+                // A unit price needs more than cents.
+                .init(instrumentKey: p.instrumentKey, name: p.name, isin: p.isin, held: p.isHeld, units: p.units,
+                      costEur: p.costEur, averagePriceEur: p.averageCostEur.map { rounded($0, places: 4) },
+                      valueEur: value, unrealisedEur: value.map { $0 - p.costEur }, realisedEur: p.realisedEur,
+                      dividendsEur: p.dividendsEur)
+            },
+            wallets: ledger.wallets.sorted { $0.key < $1.key }.map { currency, balance in
+                .init(currency: currency, balance: balance,
+                      balanceEur: currency == "EUR" ? balance : rates[currency].map { toCents(balance / $0) })
+            },
+            breakdown: breakdown.map { b in
+                .init(mode: b.mode.rawValue, asOf: b.asOf, pnlEur: b.pnlEur, unrealisedEur: b.unrealisedEur,
+                      realisedEur: b.realisedEur, dividendsEur: b.dividendsEur, interestEur: b.interestEur,
+                      feesEur: b.feesEur, currencyEffectEur: b.currencyEur, paidInDifferenceEur: b.paidInEur,
+                      notExplainedEur: b.notExplainedEur, netPaidInEur: b.netPaidInEur, costBasisEur: b.costBasisEur,
+                      valueCheckEur: b.valueCheckEur, cashCheckEur: b.cashCheckEur,
+                      cashCheckIncludesRateDifference: b.cashCheckIncludesRateDifference,
+                      readingsCheckEur: b.readingsCheckEur,
+                      units: b.units.map { .init(instrumentKey: $0.instrumentKey, ledgerUnits: $0.ledgerUnits,
+                                                 readingUnits: $0.readingUnits, matches: $0.matches) },
+                      failing: b.failing.map(\.rawValue))
+            },
+            breakdownProblem: problem,
+            instrumentEvents: instrumentKey.map { key in
+                events.filter { e in e.instrumentKey == key && asOf.map { e.occurredAt <= $0 } != false }.map { e in
+                    .init(importKey: e.importKey, kind: e.kind.rawValue, occurredAt: e.occurredAt, ticker: e.ticker,
+                          isin: e.isin, units: e.units, amount: e.amount, currency: e.currency, amountEur: e.amountEur,
+                          realisedEur: realised[e.importKey], withholdingTax: e.withholdingTax,
+                          withholdingCurrency: e.withholdingCurrency)
+                }
+            })
     }
 
     public func syncStatus(now: Date) throws -> BridgeQueries.SyncStatus {
