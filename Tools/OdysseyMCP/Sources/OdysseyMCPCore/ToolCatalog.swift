@@ -105,6 +105,25 @@ public final class ToolCatalog {
              """,
              ["accountId": uuid("Investment account.")],
              required: ["accountId"]),
+        tool("trading212_positions",
+             """
+             A Trading 212 account's stocks, rebuilt first in first out from its broker events, never from \
+             Trading 212's average-cost figures: per stock (instrumentKey is the statement's ticker, which \
+             survives an ISIN change) units, cost, average price, realised gain and net dividends, plus value \
+             and unrealised gain from the phone's latest positions reading. Cash per wallet currency. Where \
+             the P&L comes from: unrealised + realised + dividends + interest − fees + currency effect (the \
+             dollar wallet at each day's ECB rate) + paid-in difference (broker deposits less withdrawals \
+             minus the app's cost basis: a transfer leg missing or in transit) + not explained. Not explained \
+             is the value check (the latest valuation isn't this reading's value) plus the cash check (broker \
+             cash vs what the history leaves: history missing or wrong). The readings check (summary total vs \
+             positions + cash) and the per-stock units check are shown, not summed; failing lists the checks \
+             that aren't zero. Without a reading it works at account level from the latest Trading 212 \
+             valuation. Counts events up to the reading or valuation. An incomplete history (a sale of more \
+             than is held, a split that doesn't match) is an error naming the stock.
+             """,
+             ["accountId": uuid("Investment account valued from Trading 212."),
+              "instrumentKey": string("A stock's instrument key: also list its buys, sales, splits and dividends, with what each sale realised.")],
+             required: ["accountId"]),
         tool("sync_status", "Bank connections (status, consent expiry, last sync, last error) and the latest sync runs.", [:]),
         tool("snapshot_age",
              "When the phone last wrote the snapshot, and where it is. Cheap; doesn't load the data.", [:]),
@@ -139,6 +158,9 @@ public final class ToolCatalog {
             case "fund_positions":
                 guard let accountId = try args.uuid("accountId") else { throw ArgumentError("accountId is required") }
                 data = try replica.fundPositions(accountId: accountId)
+            case "trading212_positions":
+                guard let accountId = try args.uuid("accountId") else { throw ArgumentError("accountId is required") }
+                data = try replica.trading212Positions(accountId: accountId, instrumentKey: args.string("instrumentKey"), now: now)
             case "sync_status": data = try replica.syncStatus(now: now)
             default: throw ArgumentError("Unknown tool \(name)")
             }
