@@ -283,6 +283,28 @@ final class FundPriceYearTests: XCTestCase {
         XCTAssertEqual(cache.cache.requestCount, 0)
     }
 
+    // MARK: - Whether a fund's page asks for its year
+
+    private func trades(_ legs: [(String, Int, CoreLogic.Funds.Side)]) -> [CoreLogic.Funds.Trade] {
+        legs.map { CoreLogic.Funds.Trade(isin: $0.0, date: cal.date(byAdding: .day, value: -$0.1, to: day(13))!,
+                                         side: $0.2, units: 10, amountEur: 100) }
+    }
+
+    func testAHeldFundWithoutItsYearWantsIt() {
+        let held = trades([(a, 500, .buy)])
+        XCTAssertTrue(R.wantsYear(isin: a, trades: held, cache: cache.cache, now: now), "held, however long ago it was bought")
+        cache.cache.funds[a] = Entry(name: "Example Fund A", currency: "EUR", yearFetchedDay: day(1))
+        XCTAssertFalse(R.wantsYear(isin: a, trades: held, cache: cache.cache, now: now), "it has its year")
+        XCTAssertFalse(R.wantsYear(isin: b, trades: held, cache: cache.cache, now: now), "no trades in it")
+    }
+
+    func testASoldFundWantsItsYearOnlyWhileTheYearReachesItsLastSale() {
+        let recent = trades([(a, 500, .buy), (a, R.fundYearDays - 1, .sell)])
+        let old = trades([(a, 500, .buy), (a, R.fundYearDays + 1, .sell)])
+        XCTAssertTrue(R.wantsYear(isin: a, trades: recent, cache: cache.cache, now: now))
+        XCTAssertFalse(R.wantsYear(isin: a, trades: old, cache: cache.cache, now: now))
+    }
+
     func testAMissingOrRejectedKeyIsReported() async throws {
         keys = FakeKeys(eodhd: nil)
         let missing = await loadYear()
