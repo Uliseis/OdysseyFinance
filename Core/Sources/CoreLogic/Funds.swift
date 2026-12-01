@@ -184,8 +184,31 @@ extension CoreLogic {
         }
 
         // What each sale realised, by its index in trades.
-        static func saleGains(_ trades: [Trade]) -> [Int: Decimal] {
+        public static func saleGains(_ trades: [Trade]) -> [Int: Decimal] {
             firstInFirstOut(trades).gains
+        }
+
+        public struct PnlBreakdown: Equatable, Sendable {
+            public let fundsUnrealisedEur: Decimal
+            public let fundsRealisedEur: Decimal
+            // The rest: interest and fees on the cash at the broker, and any gap between the
+            // latest valuation and today's prices.
+            public let otherEur: Decimal
+            public let totalEur: Decimal
+        }
+
+        // An account's P&L as its funds' first-in-first-out gains and the rest, each in cents so
+        // the three add up to the total exactly. nil while a held fund has no price.
+        public static func pnlBreakdown(pnlEur: Decimal, positions: [Position]) -> PnlBreakdown? {
+            var unrealised: Decimal = 0
+            for position in positions {
+                guard let gain = position.unrealisedGainEur else { return nil }
+                unrealised += gain
+            }
+            let total = cents(pnlEur), funds = cents(unrealised)
+            let realised = cents(positions.reduce(0) { $0 + $1.realisedGainEur })
+            return PnlBreakdown(fundsUnrealisedEur: funds, fundsRealisedEur: realised,
+                                otherEur: total - funds - realised, totalEur: total)
         }
 
         private typealias Lot = (units: Decimal, cost: Decimal)

@@ -269,6 +269,42 @@ final class FundsTests: XCTestCase {
         XCTAssertEqual(F.positions(trades).map(\.realisedGainEur), [600, -20])
     }
 
+    // MARK: - Where an account's P&L comes from
+
+    func testPnlBreakdownAddsUpToTheCentWithTheRestAsOther() throws {
+        let trades = [
+            trade(a, 1, .buy, "3.333", "100"),
+            trade(b, 1, .buy, "10", "100"),
+            trade(b, 5, .sell, "10", "112.34"),
+            trade(c, 1, .buy, "4", "60"),
+            trade(c, 6, .sell, "1", "13.5"),
+        ]
+        // a: 3.333 × 31.4159 = 104.7091947, so 4.7091947 unrealised. c: 3 left at 15 cost 45, worth 45.
+        let positions = F.positions(trades, prices: [a: d("31.4159"), c: 15])
+
+        let breakdown = try XCTUnwrap(F.pnlBreakdown(pnlEur: d("20.004"), positions: positions))
+
+        XCTAssertEqual(breakdown.fundsUnrealisedEur, d("4.71"))
+        XCTAssertEqual(breakdown.fundsRealisedEur, d("10.84"), "12.34 on b, then -1.50 on c")
+        XCTAssertEqual(breakdown.totalEur, 20)
+        XCTAssertEqual(breakdown.otherEur, d("4.45"))
+        XCTAssertEqual(breakdown.fundsUnrealisedEur + breakdown.fundsRealisedEur + breakdown.otherEur, breakdown.totalEur)
+    }
+
+    func testPnlBreakdownNeedsAPriceForEveryHeldFund() {
+        let trades = [trade(a, 1, .buy, "10", "100"), trade(b, 1, .buy, "10", "100"), trade(b, 2, .sell, "10", "90")]
+        XCTAssertNil(F.pnlBreakdown(pnlEur: 5, positions: F.positions(trades)), "a has no price")
+        let breakdown = F.pnlBreakdown(pnlEur: 5, positions: F.positions(trades, prices: [a: 11]))
+        XCTAssertEqual(breakdown?.fundsUnrealisedEur, 10, "a sold-out fund needs no price")
+        XCTAssertEqual(breakdown?.fundsRealisedEur, -10)
+        XCTAssertEqual(breakdown?.otherEur, 5)
+    }
+
+    func testPnlBreakdownWithoutFundsIsAllOther() {
+        XCTAssertEqual(F.pnlBreakdown(pnlEur: d("-3.21"), positions: []),
+                       F.PnlBreakdown(fundsUnrealisedEur: 0, fundsRealisedEur: 0, otherEur: d("-3.21"), totalEur: d("-3.21")))
+    }
+
     // MARK: - Cash
 
     func testCashRunsFromTheAnchorAndFindsTheLowestDay() {
