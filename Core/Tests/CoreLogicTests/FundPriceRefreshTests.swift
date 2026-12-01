@@ -1310,7 +1310,7 @@ final class FundPriceRefreshTests: XCTestCase {
 }
 
 @MainActor
-private final class FakeFundSource: FundPriceSource {
+final class FakeFundSource: FundPriceSource {
     var infos: [String: FundInfo] = [:]
     // A fund's window of prices, or just the newest when it has no series.
     var quotes: [String: FundQuote] = [:]
@@ -1345,7 +1345,7 @@ private final class FakeFundSource: FundPriceSource {
     }
 }
 
-private final class MemoryFundPriceCache: FundPriceCacheStore {
+final class MemoryFundPriceCache: FundPriceCacheStore {
     var cache = CoreLogic.FundPriceCache()
     var unreadable = false
     var modified: Date?
@@ -1368,7 +1368,7 @@ private struct StubCoins: CryptoPriceSource {
     }
 }
 
-private struct FakeKeys: MarketKeys {
+struct FakeKeys: MarketKeys {
     let eodhd: String?
     var error = MarketKeyError.notFound
     func loadTrading212() throws -> Trading212Credentials { throw MarketKeyError.notFound }

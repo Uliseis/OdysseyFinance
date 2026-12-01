@@ -21,11 +21,15 @@ extension CoreLogic {
             // Accepted daily prices, oldest first: what values the days since an account's last
             // valuation. A cache written before they were kept has none.
             public var history: [Funds.PricePoint]
+            // The day a year of daily prices was fetched for the fund's page; from then on they're
+            // kept for InvestmentRefresh.fundHistoryDays, not just the weeks a refresh needs.
+            public var yearFetchedDay: Date?
 
             public init(
                 name: String, currency: String, price: Decimal? = nil, priceDay: Date? = nil,
                 fetchedDay: Date? = nil, previousPrice: Decimal? = nil,
-                pendingPrice: Decimal? = nil, pendingDay: Date? = nil, history: [Funds.PricePoint] = []
+                pendingPrice: Decimal? = nil, pendingDay: Date? = nil, history: [Funds.PricePoint] = [],
+                yearFetchedDay: Date? = nil
             ) {
                 self.name = name
                 self.currency = currency
@@ -36,6 +40,7 @@ extension CoreLogic {
                 self.pendingPrice = pendingPrice
                 self.pendingDay = pendingDay
                 self.history = history
+                self.yearFetchedDay = yearFetchedDay
             }
 
             public init(from decoder: any Decoder) throws {
@@ -49,6 +54,7 @@ extension CoreLogic {
                 pendingPrice = try c.decodeIfPresent(Decimal.self, forKey: .pendingPrice)
                 pendingDay = try c.decodeIfPresent(Date.self, forKey: .pendingDay)
                 history = try c.decodeIfPresent([Funds.PricePoint].self, forKey: .history) ?? []
+                yearFetchedDay = try c.decodeIfPresent(Date.self, forKey: .yearFetchedDay)
             }
 
             // The daily prices up to the newest accepted one, which ends them even in a cache
@@ -65,6 +71,9 @@ extension CoreLogic {
         public var requestCount = 0
         // By ISIN: the day EODHD last said it doesn't list the fund, so it's asked at most once a day.
         public var failedLookups: [String: Date] = [:]
+        // By ISIN: the day a fund's year of prices was last asked for, answered or not, so a fund
+        // EODHD can't price is asked at most once a day.
+        public var yearAttempts: [String: Date] = [:]
 
         public init() {}
 
@@ -95,6 +104,7 @@ extension CoreLogic {
             requestDay = try c.decodeIfPresent(Date.self, forKey: .requestDay)
             requestCount = try c.decode(Int.self, forKey: .requestCount)
             failedLookups = try c.decodeIfPresent([String: Date].self, forKey: .failedLookups) ?? [:]
+            yearAttempts = try c.decodeIfPresent([String: Date].self, forKey: .yearAttempts) ?? [:]
         }
 
         private struct LossyEntry: Decodable {
