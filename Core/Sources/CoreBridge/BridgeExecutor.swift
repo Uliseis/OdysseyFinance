@@ -719,6 +719,9 @@ public enum BridgeExecutor {
             return "the statements disagree on \(list(keys))"
         case .changedRows(let keys):
             return "these rows differ from the ones saved, which are never overwritten: \(list(keys))"
+        case .rekeyedRows(let pairs):
+            return "these rows match others, saved or in another statement, but for a ticker or name a later export "
+                + "rewrote, so saving them would count them twice: \(list(pairs))"
         case .unsupportedConversions(let keys):
             return "conversions between two currencies other than the euro aren't supported: \(list(keys))"
         case .missingRates(let days):

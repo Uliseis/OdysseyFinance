@@ -226,6 +226,46 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertEqual(count(later, .dividend)?.saved, 1)
     }
 
+    // A row without an ID is keyed by its content, ticker included: an export after the ticker
+    // or name changed would save the same dividend or fee again under a new key.
+    func test_aRowWithoutAnIdUnderANewTicker_isRefused_whetherSavedOrInAnotherStatement() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        var renamed = S.dividend
+        renamed["Ticker"] = "ZZA2"
+        renamed["Name"] = "Example A Renamed"
+        let oldKey = "t212:v1:dividend:2030-01-20T10:00:00:ZZA:2.5:EUR0.85#1"
+        let newKey = "t212:v1:dividend:2030-01-20T10:00:00:ZZA2:2.5:EUR0.85#1"
+
+        let together = importError {
+            try B.importStatements(csvs: [S.csv(S.older, [S.dividend]), S.csv(S.newer, [renamed])],
+                                   ecbRates: [], into: account, in: ctx, now: now)
+        }
+        XCTAssertEqual(together, .rekeyedRows(["\(newKey) is \(oldKey)"]))
+        XCTAssertTrue(try events(ctx).isEmpty)
+
+        try B.importStatements(csvs: [S.csv(S.older, [S.dividend])], ecbRates: [], into: account, in: ctx, now: now)
+        let later = importError {
+            try B.importStatements(csvs: [S.csv(S.newer, [renamed, S.sellEur])], ecbRates: [], into: account, in: ctx, now: now)
+        }
+        XCTAssertEqual(later, .rekeyedRows(["\(newKey) is \(oldKey)"]))
+        XCTAssertEqual(try events(ctx).map(\.importKey), [oldKey])
+    }
+
+    // Rows alike but for their ticker in one statement are different rows, and an identical row
+    // a later export adds is new.
+    func test_rowsAlikeButForTheirTickerInOneStatement_andAnAddedIdenticalRow_areSaved() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        var other = S.dividend
+        other["Ticker"] = "ZZB"
+        try B.importStatements(csvs: [S.csv(S.older, [S.dividend, other])], ecbRates: [], into: account, in: ctx, now: now)
+        let s = try B.importStatements(csvs: [S.csv(S.newer, [S.dividend, other, S.dividend])],
+                                       ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(s.inserted.count, 1)
+        XCTAssertEqual(try events(ctx).count, 3)
+    }
+
     // The id is derived from the key, so inserting it again would silently overwrite: an event
     // deleted since comes back once, with the same id.
     func test_aDeletedEvent_comesBackOnceWithTheSameId() throws {
