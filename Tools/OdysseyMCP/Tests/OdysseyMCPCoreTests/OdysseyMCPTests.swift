@@ -88,9 +88,12 @@ final class OdysseyMCPTests: XCTestCase {
         return cal.date(from: DateComponents(year: y, month: m, day: d))!
     }
 
-    private func catalog() -> ToolCatalog {
+    // No test reaches the ECB unless it says what the ECB answers.
+    private func catalog(
+        ecbRates: @escaping @Sendable () async throws -> [EcbRate] = { XCTFail("fetched ECB rates"); return [] }
+    ) -> ToolCatalog {
         ToolCatalog(store: SnapshotStore(files: BridgeFiles(root: dir)), keys: EphemeralSigningKeyStore(key: key),
-                    now: { OdysseyMCPTests.now })
+                    now: { OdysseyMCPTests.now }, ecbRates: ecbRates)
     }
 
     private func json(_ result: CallTool.Result) throws -> [String: Any] {
@@ -278,8 +281,10 @@ final class OdysseyMCPTests: XCTestCase {
     }
 
     // A Trading 212 account: a deposit, 5 ZZA bought for 200.00, 2 sold for 90.00 (cost 80.00), a
-    // dividend, and a reading of the 3 left at 135.00 with the 391.20 cash the history leaves.
-    private func writeStocksSnapshot() throws -> UUID {
+    // dividend, and a reading of the 3 left at 135.00 with the 391.20 cash the history leaves. With
+    // dollars, 100.00 is first converted to 107.84 dollars (fee 0.16 dollars, 0.15 at 1.08), which
+    // at 1.10 leave 291.20 + 98.04 cash.
+    private func writeStocksSnapshot(dollars: Bool = false) throws -> UUID {
         let schema = Schema(CoreModelSchema.allTypes)
         let ctx = ModelContext(try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]))
@@ -301,12 +306,19 @@ final class OdysseyMCPTests: XCTestCase {
                 kind: kind.rawValue, occurredAt: day, instrumentKey: key, ticker: key, isin: key.map { _ in "ZZ0000000A00" },
                 units: units, amount: amount, currency: "EUR", source: "statement", importKey: id))
         }
+        if dollars {
+            ctx.insert(BrokerEvent(
+                id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: "C1"), account: account,
+                kind: BrokerEventKind.conversion.rawValue, occurredAt: Self.utcDay(2030, 1, 4), amount: -100, currency: "EUR",
+                fxRateUsed: Decimal(string: "1.08"), counterAmount: Decimal(string: "107.84"), counterCurrency: "USD",
+                fee: Decimal(string: "-0.16"), feeCurrency: "USD", source: "statement", importKey: "C1"))
+        }
+        let cash = Decimal(string: dollars ? "389.24" : "391.20")!, total = cash + 135
         let takenAt = Self.utcDay(2030, 3, 1).addingTimeInterval(36_000)
-        ctx.insert(PortfolioValuation(account: account, asOf: takenAt, marketValueEur: Decimal(string: "526.20")!,
-                                      cashValueEur: Decimal(string: "391.20")!, notes: "auto: t212"))
+        ctx.insert(PortfolioValuation(account: account, asOf: takenAt, marketValueEur: total, cashValueEur: cash, notes: "auto: t212"))
         try ctx.save()
         let reading = CoreLogic.T212Reading(
-            takenAt: takenAt, summary: .init(total: Decimal(string: "526.20")!, cash: Decimal(string: "391.20")!, invested: nil),
+            takenAt: takenAt, summary: .init(total: total, cash: cash, invested: nil),
             positions: [.init(apiTicker: "ZZA_EQ", isin: "ZZ0000000A00", name: "Example A", currency: "EUR", quantity: 3,
                               averagePricePaid: nil, currentPrice: nil, currentValueEur: 135, totalCostEur: nil)])
         let snapshot = try BridgeExport.make(in: ctx, appState: .init(trading212Reading: reading), redact: true, now: Self.now)
@@ -346,6 +358,37 @@ final class OdysseyMCPTests: XCTestCase {
 
         let missing = await catalog().call("trading212_positions", [:])
         XCTAssertTrue(errorText(missing).contains("accountId is required"))
+    }
+
+    // Dollar cash is valued at the ECB rate the server fetches: the last on or before the reading.
+    func test_trading212Positions_valuesDollarCashAtTheFetchedECBRate_andSaysWhenTheFetchFails() async throws {
+        let id = try writeStocksSnapshot(dollars: true)
+        let published = [EcbRate(date: Self.utcDay(2030, 1, 6), currency: "USD", rate: Decimal(string: "1.25")!),
+                         EcbRate(date: Self.utcDay(2030, 2, 28), currency: "USD", rate: Decimal(string: "1.10")!),
+                         EcbRate(date: Self.utcDay(2030, 3, 4), currency: "USD", rate: Decimal(string: "1.40")!)]
+        let out = try json(await catalog(ecbRates: { published }).call("trading212_positions", ["accountId": .string(id.uuidString)]))
+        let data = try XCTUnwrap(out["data"] as? [String: Any])
+        let usd = try XCTUnwrap((data["wallets"] as? [[String: Any]])?.first { $0["currency"] as? String == "USD" })
+        XCTAssertEqual(usd["balance"] as? Double, 107.84)
+        XCTAssertEqual(usd["balanceEur"] as? Double, 98.04)
+        XCTAssertEqual(usd["rate"] as? Double, 1.1)
+        XCTAssertEqual(usd["rateDate"] as? String, "2030-02-28T00:00:00Z")
+        // 15.00 + 10.00 + 1.20 − 0.15 fee + (98.04 − 100.00 + 0.15) currency effect = 524.24 − 500.00.
+        let breakdown = try XCTUnwrap(data["breakdown"] as? [String: Any], "\(data["breakdownProblem"] ?? "")")
+        XCTAssertEqual(breakdown["currencyEffectEur"] as? Double, -1.81)
+        XCTAssertEqual(breakdown["notExplainedEur"] as? Double, 0)
+        XCTAssertEqual(breakdown["addsUp"] as? Bool, true)
+        let rate = try XCTUnwrap((breakdown["rates"] as? [[String: Any]])?.first)
+        XCTAssertEqual(rate["currency"] as? String, "USD")
+        XCTAssertEqual(rate["date"] as? String, "2030-02-28T00:00:00Z")
+
+        let offline = try json(await catalog(ecbRates: { throw URLError(.notConnectedToInternet) })
+            .call("trading212_positions", ["accountId": .string(id.uuidString)]))
+        let unvalued = try XCTUnwrap(offline["data"] as? [String: Any])
+        XCTAssertNil(unvalued["breakdown"])
+        let problem = try XCTUnwrap(unvalued["breakdownProblem"] as? String)
+        XCTAssertTrue(problem.contains("Couldn't fetch the ECB's reference rates"), problem)
+        XCTAssertTrue(problem.contains("No ECB reference rate for USD"), problem)
     }
 
     func test_fundOrderExportsOnTheMac_travelInsideTheBatch() async throws {
