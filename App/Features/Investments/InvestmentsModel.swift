@@ -14,7 +14,8 @@ struct InvestmentsModel {
     var rows: [Row]
     var series: [CoreLogic.Investments.PortfolioSeriesPoint]
     var periodGain: PeriodGain?
-    // Money-weighted, for the accounts counted in totalPnl; only worked out for "All".
+    // Money-weighted, for the accounts counted in totalPnl (all of them when none has a cost
+    // basis, since it doesn't need one); only worked out for "All".
     var annualReturn: CoreLogic.Investments.AnnualReturn?
     // Where the recorded history begins; lifetime profit includes whatever was made before it.
     var firstReadingAt: Date?
@@ -173,7 +174,7 @@ struct InvestmentsModel {
             rows: rows,
             series: series,
             periodGain: periodGain,
-            annualReturn: annualReturn(costedIds),
+            annualReturn: annualReturn(costedIds.isEmpty ? Set(ids) : costedIds),
             firstReadingAt: valuations.map(\.asOf).min(),
             metrics: metrics
         )
