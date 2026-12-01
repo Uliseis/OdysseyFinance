@@ -14,6 +14,11 @@ extension CoreLogic {
         public struct InvestmentAccountRow {
             public let account: Account
             public let group: AccountGroup
+
+            public init(account: Account, group: AccountGroup) {
+                self.account = account
+                self.group = group
+            }
         }
 
         // A leg is either capital (money in, or capital handed back) or a distribution —

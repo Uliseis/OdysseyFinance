@@ -8,7 +8,8 @@ import Foundation
 //
 // Names — Accounts tab: account-new, account-edit, anchor, interest. Transactions tab:
 // categorize, tx-detail, tx-detail-transfer, tx-new, tx-edit, pair-partner, shared-create,
-// match-income. Investments tab: valuation.
+// match-income. Investments tab (pushes the first account's screen): investment-account,
+// valuation (also opens Record Valuation there).
 // Settings tab (pushes): connections, eb-setup, connect-bank, transfers, trading212, fund-prices, automations, claude,
 // spaces, space-edit, groups, group-edit,
 // connection-detail, categories, category-edit, rules, rule-edit, routes, route-edit, shared,

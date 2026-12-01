@@ -10,7 +10,7 @@ struct InvestmentsView: View {
     private var spaces: [AccountSpace]
     @AppStorage(SpaceSelection.key) private var currentSpaceId = ""
     @State private var vm: InvestmentsModel?
-    @State private var valuing: Account?
+    @State private var path = NavigationPath()
     @State private var period: CoreLogic.Investments.Period = .all
     @State private var refreshError: String?
     @State private var refreshNotices: [String] = []
@@ -24,7 +24,7 @@ struct InvestmentsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if let vm, !vm.rows.isEmpty {
                     List {
@@ -45,17 +45,14 @@ struct InvestmentsView: View {
                         }
                         if vm.series.count > 1 {
                             Section("Value over time") {
-                                ValueChart(series: filteredSeries(vm).map(ValueChart.Point.init))
+                                ValueChart(series: vm.series(in: period).map(ValueChart.Point.init))
                             }
                         }
                         Section {
                             ForEach(vm.rows) { row in
-                                Button {
-                                    valuing = account(for: row.id)
-                                } label: {
+                                NavigationLink(value: row.id) {
                                     AccountMetricRow(row: row, period: period)
                                 }
-                                .tint(.primary)
                             }
                         } header: {
                             Text("Accounts")
@@ -69,7 +66,7 @@ struct InvestmentsView: View {
                                     Label(notice, systemImage: "info.circle")
                                 }
                                 if refreshError == nil && refreshNotices.isEmpty {
-                                    Text("Tap an account to set what it's worth and what you've paid in. Pull down to refresh live prices.")
+                                    Text("Tap an account for its value over time, returns and transactions. Pull down to refresh live prices.")
                                 }
                             }
                         }
@@ -92,12 +89,16 @@ struct InvestmentsView: View {
                 refreshNotices = outcome.notices
                 reload()
             }
+            .navigationDestination(for: UUID.self) { id in
+                if let account = account(for: id) {
+                    InvestmentAccountView(account: account, period: period)
+                }
+            }
             .navigationTitle("Investments")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { SpacePicker() }
             }
         }
-        .sheet(item: $valuing) { RecordValuationView(account: $0) }
         .task {
             #if DEBUG
             if let raw = ProcessInfo.processInfo.environment["UITEST_INV_PERIOD"],
@@ -105,8 +106,10 @@ struct InvestmentsView: View {
             #endif
             reload()
             #if DEBUG
-            if UITestHooks.presentSheet == "valuation", let id = vm?.rows.first?.id {
-                valuing = account(for: id)
+            // The valuation sheet opens on the account's screen.
+            if ["investment-account", "valuation"].contains(UITestHooks.presentSheet),
+               let id = vm?.rows.first?.id, path.isEmpty {
+                path.append(id)
             }
             #endif
         }
@@ -117,11 +120,6 @@ struct InvestmentsView: View {
 
     private func account(for id: UUID) -> Account? {
         try? ctx.fetch(FetchDescriptor<Account>(predicate: #Predicate { $0.id == id })).first
-    }
-
-    private func filteredSeries(_ vm: InvestmentsModel) -> [CoreLogic.Investments.PortfolioSeriesPoint] {
-        guard let start = CoreLogic.Investments.periodStartDate(period) else { return vm.series }
-        return vm.series.filter { $0.date >= start }
     }
 }
 

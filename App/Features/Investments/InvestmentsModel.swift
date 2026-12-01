@@ -18,6 +18,7 @@ struct InvestmentsModel {
     var annualReturn: CoreLogic.Investments.AnnualReturn?
     // Where the recorded history begins; lifetime profit includes whatever was made before it.
     var firstReadingAt: Date?
+    var metrics: [UUID: CoreLogic.Investments.AccountMetrics]
 
     struct PeriodGain {
         let from: Date
@@ -47,7 +48,7 @@ struct InvestmentsModel {
     static let empty = InvestmentsModel(
         totalValue: 0, totalCost: nil, totalPnl: nil, totalPnlPct: nil,
         totalCash: 0, totalPositions: 0, lastUpdated: nil, rows: [], series: [], periodGain: nil,
-        annualReturn: nil, firstReadingAt: nil
+        annualReturn: nil, firstReadingAt: nil, metrics: [:]
     )
 
     @MainActor
@@ -57,7 +58,23 @@ struct InvestmentsModel {
         guard let invRows = try? CoreLogic.Investments.listAccountsInSpace(
             spaceId: spaceId, defaultSpaceId: defaultId, in: ctx
         ), !invRows.isEmpty else { return empty }
+        return load(invRows, period: period, in: ctx)
+    }
 
+    // Only this account's valuations and transfers, so every figure is its own.
+    @MainActor
+    static func load(
+        account: Account, period: CoreLogic.Investments.Period, in ctx: ModelContext
+    ) -> InvestmentsModel {
+        guard let group = account.group else { return empty }
+        return load([.init(account: account, group: group)], period: period, in: ctx)
+    }
+
+    @MainActor
+    private static func load(
+        _ invRows: [CoreLogic.Investments.InvestmentAccountRow],
+        period: CoreLogic.Investments.Period, in ctx: ModelContext
+    ) -> InvestmentsModel {
         let accounts = invRows.map(\.account)
         let ids = accounts.map(\.id)
         let bases = accounts.map(CoreLogic.Investments.basis(for:))
@@ -157,8 +174,14 @@ struct InvestmentsModel {
             series: series,
             periodGain: periodGain,
             annualReturn: annualReturn(costedIds),
-            firstReadingAt: valuations.map(\.asOf).min()
+            firstReadingAt: valuations.map(\.asOf).min(),
+            metrics: metrics
         )
+    }
+
+    func series(in period: CoreLogic.Investments.Period) -> [CoreLogic.Investments.PortfolioSeriesPoint] {
+        guard let start = CoreLogic.Investments.periodStartDate(period) else { return series }
+        return series.filter { $0.date >= start }
     }
 }
 
