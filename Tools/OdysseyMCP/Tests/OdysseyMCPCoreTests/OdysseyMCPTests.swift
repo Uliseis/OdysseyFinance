@@ -277,6 +277,77 @@ final class OdysseyMCPTests: XCTestCase {
         XCTAssertTrue(errorText(missing).contains("accountId is required"))
     }
 
+    // A Trading 212 account: a deposit, 5 ZZA bought for 200.00, 2 sold for 90.00 (cost 80.00), a
+    // dividend, and a reading of the 3 left at 135.00 with the 391.20 cash the history leaves.
+    private func writeStocksSnapshot() throws -> UUID {
+        let schema = Schema(CoreModelSchema.allTypes)
+        let ctx = ModelContext(try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)]))
+        let group = AccountGroup(name: "Investments", kind: .investment)
+        ctx.insert(group)
+        let account = Account(group: group, externalId: "stocks", type: .broker, institution: "Example", name: "Stocks",
+                              currency: "EUR", costBasisOpeningEur: 500, costBasisOpeningAt: Self.utcDay(2030, 1, 1),
+                              liveValueSource: "t212")
+        ctx.insert(account)
+        for (kind, day, units, amount, id) in [
+            (BrokerEventKind.deposit, Self.utcDay(2030, 1, 2), Decimal?.none, Decimal(500), "D1"),
+            (.buy, Self.utcDay(2030, 1, 3), 5, -200, "B1"),
+            (.sell, Self.utcDay(2030, 2, 1), 2, 90, "S1"),
+            (.dividend, Self.utcDay(2030, 2, 15), nil, Decimal(string: "1.20")!, "V1"),
+        ] {
+            let key: String? = kind == .deposit ? nil : "ZZA"
+            ctx.insert(BrokerEvent(
+                id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: id), account: account,
+                kind: kind.rawValue, occurredAt: day, instrumentKey: key, ticker: key, isin: key.map { _ in "ZZ0000000A00" },
+                units: units, amount: amount, currency: "EUR", source: "statement", importKey: id))
+        }
+        let takenAt = Self.utcDay(2030, 3, 1).addingTimeInterval(36_000)
+        ctx.insert(PortfolioValuation(account: account, asOf: takenAt, marketValueEur: Decimal(string: "526.20")!,
+                                      cashValueEur: Decimal(string: "391.20")!, notes: "auto: t212"))
+        try ctx.save()
+        let reading = CoreLogic.T212Reading(
+            takenAt: takenAt, summary: .init(total: Decimal(string: "526.20")!, cash: Decimal(string: "391.20")!, invested: nil),
+            positions: [.init(apiTicker: "ZZA_EQ", isin: "ZZ0000000A00", name: "Example A", currency: "EUR", quantity: 3,
+                              averagePricePaid: nil, currentPrice: nil, currentValueEur: 135, totalCostEur: nil)])
+        let snapshot = try BridgeExport.make(in: ctx, appState: .init(trading212Reading: reading), redact: true, now: Self.now)
+        try BridgeCoding.encoder().encode(snapshot).write(to: dir.appending(path: "snapshot.json"))
+        return account.id
+    }
+
+    func test_trading212Positions_stocksWalletsAndAPnLBreakdownThatAddsUp() async throws {
+        let id = try writeStocksSnapshot()
+        let out = try json(await catalog().call("trading212_positions",
+                                                ["accountId": .string(id.uuidString), "instrumentKey": "ZZA"]))
+        XCTAssertNotNil(out["asOf"])
+        let data = try XCTUnwrap(out["data"] as? [String: Any])
+        let stock = try XCTUnwrap((data["stocks"] as? [[String: Any]])?.first)
+        XCTAssertEqual(stock["instrumentKey"] as? String, "ZZA")
+        XCTAssertEqual(stock["units"] as? Double, 3)
+        XCTAssertEqual(stock["costEur"] as? Double, 120)
+        XCTAssertEqual(stock["valueEur"] as? Double, 135)
+        XCTAssertEqual(stock["unrealisedEur"] as? Double, 15)
+        XCTAssertEqual(stock["realisedEur"] as? Double, 10)
+        XCTAssertEqual(stock["dividendsEur"] as? Double, 1.2)
+
+        let wallet = try XCTUnwrap((data["wallets"] as? [[String: Any]])?.first)
+        XCTAssertEqual(wallet["currency"] as? String, "EUR")
+        XCTAssertEqual(wallet["balance"] as? Double, 391.2)
+
+        // 15.00 unrealised + 10.00 realised + 1.20 dividends = 526.20 − 500.00.
+        let breakdown = try XCTUnwrap(data["breakdown"] as? [String: Any])
+        XCTAssertEqual(breakdown["mode"] as? String, "reading")
+        XCTAssertEqual(breakdown["pnlEur"] as? Double, 26.2)
+        XCTAssertEqual(breakdown["notExplainedEur"] as? Double, 0)
+        XCTAssertEqual(breakdown["failing"] as? [String], [])
+
+        let events = try XCTUnwrap(data["instrumentEvents"] as? [[String: Any]])
+        XCTAssertEqual(events.map { $0["kind"] as? String }, ["buy", "sell", "dividend"])
+        XCTAssertEqual(events[1]["realisedEur"] as? Double, 10)
+
+        let missing = await catalog().call("trading212_positions", [:])
+        XCTAssertTrue(errorText(missing).contains("accountId is required"))
+    }
+
     func test_fundOrderExportsOnTheMac_travelInsideTheBatch() async throws {
         let ids = try writeFundSnapshot()
         let orders = dir.appending(path: "orders.csv"), movements = dir.appending(path: "movements.csv")
