@@ -152,13 +152,47 @@ extension CoreLogic {
             fundPriceCache: any FundPriceCacheStore = FundPriceCacheFile(),
             now: Date = .now
         ) async -> YearOutcome {
+            await queued {
+                await fetchYear(
+                    isin: isin, keychain: keychain, source: fundPrices, store: fundPriceCache,
+                    today: Funds.dayStart(now))
+            }
+        }
+
+        // A held stock's page charts the days its positions readings don't cover from EODHD closes
+        // (never its P&L, which is always Trading 212's): its listing, a year of closes and, priced in
+        // another currency, a year of that currency's euro rates. Each is asked for once, under a
+        // fund year's rules: the same daily cap, at most one try a UTC day, never alongside a refresh
+        // or another year fetch. The rates are shared by every stock in the currency and asked for
+        // again only when they end more than a week before the year of a stock that needs them.
+        @MainActor
+        @discardableResult
+        public static func loadStockYear(
+            isin: String,
+            currency: String,
+            held: Bool,
+            keychain: any MarketKeys = MarketKeychain(),
+            stockPrices: @escaping (_ apiKey: String) -> any StockPriceSource = { EODHDClient(apiKey: $0) },
+            fundPriceCache: any FundPriceCacheStore = FundPriceCacheFile(),
+            now: Date = .now
+        ) async -> YearOutcome {
+            guard held else { return .failed("only a held stock gets a year of prices") }
+            return await queued {
+                await fetchStockYear(
+                    isin: isin, currency: currency, keychain: keychain, source: stockPrices,
+                    store: fundPriceCache, today: Funds.dayStart(now))
+            }
+        }
+
+        // Year fetches run one after another, each after the refresh going when it was asked for:
+        // they all rewrite the cache file. Like a run, each is a task of its own.
+        @MainActor
+        private static func queued(_ fetch: @escaping @MainActor () async -> YearOutcome) async -> YearOutcome {
             let running = current, previous = yearFetch
             let task = Task {
                 await wait(for: previous)
                 await wait(for: running)
-                return await fetchYear(
-                    isin: isin, keychain: keychain, source: fundPrices, store: fundPriceCache,
-                    today: Funds.dayStart(now))
+                return await fetch()
             }
             yearFetch = task
             let outcome = await task.value
@@ -690,6 +724,8 @@ extension CoreLogic {
                 cache.requestCount = 0
                 cache.failedLookups = [:]
                 cache.yearAttempts = [:]
+                cache.stockAttempts = [:]
+                cache.forexAttempts = [:]
             }
             return (cache, unreadable, today)
         }
@@ -776,6 +812,108 @@ extension CoreLogic {
                 return failed(error, notFound: "EODHD has no prices for it")
             }
             save()
+            if let saveFailure { return .failed("the prices couldn't be cached: \(saveFailure)") }
+            return .fetched
+        }
+
+        // Like fetchYear: the listing when the cache doesn't know the stock, its year, then its
+        // currency's rates when it needs them, each counted, marked tried and saved before it goes
+        // out. A request for the rates also marks the currency tried, whichever stock sent it.
+        @MainActor
+        private static func fetchStockYear(
+            isin: String, currency: String, keychain: any MarketKeys,
+            source makeSource: (String) -> any StockPriceSource, store: any FundPriceCacheStore, today: Date
+        ) async -> YearOutcome {
+            let loaded = cacheForToday(store, today: today)
+            let today = loaded.today
+            var cache = loaded.cache
+            let rateCurrency = FundPriceCache.rateCurrency(for: currency)
+            // Rates fetched more than a week before the stock's year leave its newest closes unconverted.
+            func needsRates() -> Bool {
+                guard let rateCurrency else { return false }
+                guard let fetched = cache.forex[rateCurrency]?.fetchedDay else { return true }
+                return Funds.days(from: fetched, to: cache.stocks[isin]?.yearFetchedDay ?? today) > Funds.priceMaxAgeDays
+            }
+            if cache.stocks[isin]?.yearFetchedDay != nil, !needsRates() { return .alreadyHad }
+            if cache.stockAttempts[isin] == today { return .notToday("a year of prices was already asked for today") }
+            let source: any StockPriceSource
+            do {
+                source = makeSource(try keychain.loadEODHD())
+            } catch {
+                return .failed(keyProblem(error, named: "EODHD key"))
+            }
+            let full = YearOutcome.notToday(loaded.unreadable.map { "the fund price cache couldn't be read; \($0)" } ?? capReached)
+            let since = today.addingTimeInterval(-Double(fundYearDays) * 86_400)
+            let oldest = today.addingTimeInterval(-Double(fundHistoryDays) * 86_400)
+            var saveFailure: String?
+            func save() {
+                do { try store.save(cache); saveFailure = nil } catch { saveFailure = "\(error)" }
+            }
+            // False when cancelled, even while it waited: then it sends nothing.
+            func send(rates: Bool = false) -> Bool {
+                guard !Task.isCancelled else { return false }
+                cache.requestCount += 1
+                cache.stockAttempts[isin] = today
+                if rates, let rateCurrency { cache.forexAttempts[rateCurrency] = today }
+                save()
+                return true
+            }
+            func failed(_ error: any Error, notFound: String, rates: Bool = false) -> YearOutcome {
+                defer { save() }
+                if isCancellation(error) {
+                    cache.requestCount -= 1
+                    cache.stockAttempts[isin] = nil
+                    if rates, let rateCurrency { cache.forexAttempts[rateCurrency] = nil }
+                    return .cancelled
+                }
+                switch error as? FundPriceError {
+                case .unauthorized: return .failed("EODHD rejected the key; check it in Settings")
+                case .rateLimited: cache.requestCount = fundRequestsPerDay
+                default: break
+                }
+                return .failed(describe(error, notFound: notFound))
+            }
+
+            if cache.stocks[isin] == nil {
+                guard cache.requestCount < fundRequestsPerDay else { return full }
+                guard send() else { return .cancelled }
+                do {
+                    let listing = try await source.lookupListing(isin: isin, currency: currency)
+                    cache.stocks[isin] = FundPriceCache.StockEntry(symbol: listing.symbol, currency: currency)
+                    save()
+                } catch {
+                    return failed(error, notFound: "EODHD doesn't list it in \(currency)")
+                }
+            }
+            if var entry = cache.stocks[isin], entry.yearFetchedDay == nil {
+                guard cache.requestCount < fundRequestsPerDay else { return full }
+                guard send() else { return .cancelled }
+                do {
+                    entry.closes = try await source.closes(symbol: entry.symbol, since: since).filter { $0.day >= oldest }
+                    entry.yearFetchedDay = today
+                    cache.stocks[isin] = entry
+                    save()
+                } catch {
+                    return failed(error, notFound: "EODHD has no prices for it")
+                }
+            }
+            if let rateCurrency, needsRates() {
+                if cache.forexAttempts[rateCurrency] == today {
+                    return .notToday("the euro rates for \(rateCurrency) were already asked for today")
+                }
+                guard cache.requestCount < fundRequestsPerDay else { return full }
+                guard send(rates: true) else { return .cancelled }
+                do {
+                    let rates = try await source.euroRates(currency: rateCurrency, since: since)
+                    let days = Set(rates.map(\.day))
+                    let kept = (cache.forex[rateCurrency]?.rates ?? []).filter { !days.contains($0.day) } + rates
+                    cache.forex[rateCurrency] = FundPriceCache.ForexEntry(
+                        rates: kept.filter { $0.day >= oldest }.sorted { $0.day < $1.day }, fetchedDay: today)
+                    save()
+                } catch {
+                    return failed(error, notFound: "EODHD has no euro rates for \(rateCurrency)", rates: true)
+                }
+            }
             if let saveFailure { return .failed("the prices couldn't be cached: \(saveFailure)") }
             return .fetched
         }

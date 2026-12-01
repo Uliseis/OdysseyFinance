@@ -121,6 +121,16 @@ extension CoreLogic {
             funds.compactMapValues { $0.currency == "EUR" ? $0.price : nil }
         }
 
+        // The currency of the euro rates that convert a price in `currency`; nil for euros. Pence
+        // take the pound's.
+        static func rateCurrency(for currency: String) -> String? {
+            switch currency {
+            case "EUR": nil
+            case "GBX": "GBP"
+            default: currency
+            }
+        }
+
         // The earliest and latest of these funds' newest price days; nil when none has a price.
         public func priceDays(for isins: some Sequence<String>) -> ClosedRange<Date>? {
             let days = isins.compactMap { funds[$0]?.priceDay }
