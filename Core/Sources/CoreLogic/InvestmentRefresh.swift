@@ -125,6 +125,8 @@ extension CoreLogic {
             // Nothing could be asked today, and why.
             case notToday(String)
             case failed(String)
+            // Cut short by a cancel: nothing was counted or tried, so it can be asked again.
+            case cancelled
         }
 
         // A fund's page charts a year of its prices, but a refresh keeps only the weeks it needs.
@@ -721,7 +723,7 @@ extension CoreLogic {
                 if isCancellation(error) {
                     cache.requestCount -= 1
                     cache.yearAttempts[isin] = nil
-                    return .failed("cancelled")
+                    return .cancelled
                 }
                 switch error as? FundPriceError {
                 case .unauthorized: return .failed("EODHD rejected the key; check it in Settings")
@@ -734,7 +736,7 @@ extension CoreLogic {
 
             if cache.funds[isin] == nil {
                 guard cache.requestCount < fundRequestsPerDay else { return full }
-                guard send() else { return .failed("cancelled") }
+                guard send() else { return .cancelled }
                 do {
                     let info = try await source.lookup(isin: isin)
                     cache.funds[isin] = FundPriceCache.Entry(name: info.name, currency: info.currency)
@@ -746,7 +748,7 @@ extension CoreLogic {
             guard var entry = cache.funds[isin] else { return .failed(notListed) }
             guard entry.currency == "EUR" else { return .failed("priced in \(entry.currency), not EUR") }
             guard cache.requestCount < fundRequestsPerDay else { return full }
-            guard send() else { return .failed("cancelled") }
+            guard send() else { return .cancelled }
             do {
                 let since = today.addingTimeInterval(-Double(fundYearDays) * 86_400)
                 let quotes = try await source.recent(isin: isin, currency: entry.currency, since: since)

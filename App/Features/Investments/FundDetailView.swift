@@ -80,6 +80,7 @@ struct FundDetailView: View {
     @State private var loaded = false
     @State private var period: CoreLogic.Investments.Period = .all
     @State private var yearFetch = YearFetch.idle
+    @Environment(\.scenePhase) private var scenePhase
 
     private enum YearFetch: Equatable {
         case idle
@@ -137,6 +138,10 @@ struct FundDetailView: View {
             }
         }
         .reloadOnModelChange { reload() }
+        // A fetch a background expiry cancelled is asked for again when the app comes back.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await fetchYearIfNeeded() } }
+        }
     }
 
     @ViewBuilder
@@ -209,6 +214,8 @@ struct FundDetailView: View {
         case .fetched, .alreadyHad:
             yearFetch = .idle
             reload()
+        case .cancelled:
+            yearFetch = .idle
         case .notToday(let why):
             yearFetch = .note("A year of prices comes another day: \(why).")
         case .failed(let why):

@@ -261,7 +261,7 @@ final class FundPriceYearTests: XCTestCase {
 
         let outcome = await loadYear()
 
-        XCTAssertEqual(outcome, .failed("cancelled"))
+        XCTAssertEqual(outcome, .cancelled)
         XCTAssertEqual(cache.cache.requestCount, 0)
         XCTAssertNil(cache.cache.yearAttempts[a])
 
@@ -277,7 +277,7 @@ final class FundPriceYearTests: XCTestCase {
 
         let outcome = await loadYear()
 
-        XCTAssertEqual(outcome, .failed("cancelled"))
+        XCTAssertEqual(outcome, .cancelled)
         XCTAssertEqual(source.lookups, [a])
         XCTAssertEqual(source.latests, [])
         XCTAssertEqual(cache.cache.requestCount, 0)
@@ -374,7 +374,7 @@ final class FundPriceYearTests: XCTestCase {
         let outcomes = [await first.value, await second.value]
 
         XCTAssertLessThan(ContinuousClock.now - cancelled, .seconds(2), "nothing waits out a request")
-        XCTAssertEqual(outcomes, [.failed("cancelled"), .failed("cancelled")])
+        XCTAssertEqual(outcomes, [.cancelled, .cancelled])
         XCTAssertEqual(source.lookups, [a], "no request after the cancel")
         XCTAssertEqual(source.latests, [])
         XCTAssertEqual(cache.cache.requestCount, 0)
