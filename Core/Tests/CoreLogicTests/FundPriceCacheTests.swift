@@ -1,4 +1,5 @@
 import XCTest
+import CoreIntegrations
 @testable import CoreLogic
 
 final class FundPriceCacheTests: XCTestCase {
@@ -117,6 +118,70 @@ final class FundPriceCacheTests: XCTestCase {
         XCTAssertEqual(cache.funds["ZZ0000000A00"]?.history.count, 1, "the fund stays")
         XCTAssertNil(cache.funds["ZZ0000000A00"]?.yearFetchedDay)
         XCTAssertEqual(cache.yearAttempts, [:])
+    }
+
+    // Written before stocks had prices: every fund stays, and no stock or rate was fetched or tried.
+    func testACacheWrittenBeforeStockPricesDecodesWithoutThem() throws {
+        let url = dir.appending(path: "fund-prices.json")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("""
+        {"requestDay": 0, "requestCount": 2, "failedLookups": {}, "yearAttempts": {"ZZ0000000A00": 0},
+         "funds": {"ZZ0000000A00": {"name": "Example Fund", "currency": "EUR", "price": 5.1234, "priceDay": 0,
+                                    "fetchedDay": 0, "history": [{"date": 0, "priceEur": 5.1234}],
+                                    "yearFetchedDay": 0}}}
+        """.utf8).write(to: url)
+        let cache = try XCTUnwrap(FundPriceCacheFile(url: url).load())
+        XCTAssertEqual(cache.funds["ZZ0000000A00"]?.yearFetchedDay, Date(timeIntervalSinceReferenceDate: 0))
+        XCTAssertEqual(cache.requestCount, 2)
+        XCTAssertEqual(cache.stocks, [:])
+        XCTAssertEqual(cache.forex, [:])
+        XCTAssertEqual(cache.stockAttempts, [:])
+        XCTAssertEqual(cache.forexAttempts, [:])
+    }
+
+    func testAStockOrRateThatCantBeReadIsDroppedAlone() throws {
+        let url = dir.appending(path: "fund-prices.json")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("""
+        {"requestDay": 0, "requestCount": 1,
+         "stocks": {
+           "ZZ0000000S01": {"symbol": "ZZA.US", "currency": "USD", "closes": [{"day": 0, "close": 141.37}],
+                            "yearFetchedDay": 0, "futureField": 1},
+           "ZZ0000000S02": {"currency": "USD"}
+         },
+         "forex": {
+           "USD": {"rates": [{"day": 0, "close": 1.0834}], "fetchedDay": 0},
+           "GBP": {"rates": "not a list", "fetchedDay": 0}
+         }}
+        """.utf8).write(to: url)
+        let cache = try XCTUnwrap(FundPriceCacheFile(url: url).load())
+        let day0 = Date(timeIntervalSinceReferenceDate: 0)
+        XCTAssertEqual(cache.stocks, ["ZZ0000000S01": .init(
+            symbol: "ZZA.US", currency: "USD", closes: [DailyClose(day: day0, close: Decimal(string: "141.37")!)],
+            yearFetchedDay: day0)])
+        XCTAssertEqual(cache.forex, ["USD": .init(rates: [DailyClose(day: day0, close: Decimal(string: "1.0834")!)],
+                                                  fetchedDay: day0)])
+    }
+
+    func testStockPricesAndRatesRoundTripExact() throws {
+        let file = FundPriceCacheFile(url: dir.appending(path: "fund-prices.json"))
+        let day = Date(timeIntervalSince1970: 21_990 * 86_400)
+        var cache = CoreLogic.FundPriceCache()
+        cache.requestCount = 4
+        cache.stocks["ZZ0000000S01"] = .init(
+            symbol: "ZZL.LSE", currency: "GBX",
+            closes: [DailyClose(day: day.addingTimeInterval(-86_400), close: Decimal(string: "1234.5")!),
+                     DailyClose(day: day, close: Decimal(string: "1236.25")!)],
+            yearFetchedDay: day)
+        cache.stocks["ZZ0000000S02"] = .init(symbol: "ZZA.US", currency: "USD")
+        cache.forex["GBP"] = .init(rates: [DailyClose(day: day, close: Decimal(string: "0.8412")!)], fetchedDay: day)
+        cache.stockAttempts["ZZ0000000S01"] = day
+        cache.forexAttempts["GBP"] = day
+        try file.save(cache)
+        let loaded = try XCTUnwrap(file.load())
+        XCTAssertEqual(loaded, cache)
+        XCTAssertEqual(loaded.stocks["ZZ0000000S01"]?.closes.last?.close.description, "1236.25")
+        XCTAssertEqual(loaded.forex["GBP"]?.rates.first?.close.description, "0.8412")
     }
 
     func testDailyPricesEndWithTheNewestAcceptedPrice() {
