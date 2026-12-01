@@ -71,10 +71,12 @@ final class FundPriceCacheTests: XCTestCase {
             fetchedDay: day, previousPrice: Decimal(string: "2.0468"),
             pendingPrice: Decimal(string: "7.4321"), pendingDay: day,
             history: [.init(date: day.addingTimeInterval(-86_400), priceEur: Decimal(string: "5.0987")!),
-                      .init(date: day, priceEur: Decimal(string: "5.1234")!)])
+                      .init(date: day, priceEur: Decimal(string: "5.1234")!)],
+            yearFetchedDay: day)
         cache.requestDay = day
         cache.requestCount = 3
         cache.failedLookups["ZZ0000000B09"] = day
+        cache.yearAttempts["ZZ0000000A00"] = day
         try file.save(cache)
         let loaded = try XCTUnwrap(file.load())
         XCTAssertEqual(loaded, cache)
@@ -100,6 +102,21 @@ final class FundPriceCacheTests: XCTestCase {
         XCTAssertEqual(entry.history, [])
         XCTAssertEqual(entry.dailyPrices, [.init(date: day0, priceEur: Decimal(string: "5.1234")!)],
                        "the newest price values its day even without daily prices")
+    }
+
+    // Written before a fund's year could be fetched: none has it, and none was asked for today.
+    func testACacheWrittenBeforeYearFetchesDecodesWithoutThem() throws {
+        let url = dir.appending(path: "fund-prices.json")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("""
+        {"requestDay": 0, "requestCount": 2, "failedLookups": {},
+         "funds": {"ZZ0000000A00": {"name": "Example Fund", "currency": "EUR", "price": 5.1234, "priceDay": 0,
+                                    "fetchedDay": 0, "history": [{"date": 0, "priceEur": 5.1234}]}}}
+        """.utf8).write(to: url)
+        let cache = try XCTUnwrap(FundPriceCacheFile(url: url).load())
+        XCTAssertEqual(cache.funds["ZZ0000000A00"]?.history.count, 1, "the fund stays")
+        XCTAssertNil(cache.funds["ZZ0000000A00"]?.yearFetchedDay)
+        XCTAssertEqual(cache.yearAttempts, [:])
     }
 
     func testDailyPricesEndWithTheNewestAcceptedPrice() {

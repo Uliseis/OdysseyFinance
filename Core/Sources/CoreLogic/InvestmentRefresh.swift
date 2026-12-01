@@ -39,6 +39,8 @@ extension CoreLogic {
         static let fundRevisitDays = 7
         // Daily prices older than this leave the cache, however far back a request reached.
         static let fundHistoryDays = 400
+        // How far back the free EODHD plan serves prices: what a fund's page asks for once.
+        static let fundYearDays = 365
 
         // A mistyped holding quantity produces a plausible-looking number that is wrong by
         // orders of magnitude (0,04512345 BTC read as 4512345 wrote a €257bn valuation).
@@ -66,6 +68,8 @@ extension CoreLogic {
         }
 
         @MainActor private static var current: Task<Outcome, Never>?
+        // The latest year fetch, going or queued; each waits for the one before.
+        @MainActor private static var yearFetch: Task<YearOutcome, Never>?
 
         // A call made while a run is going (the foreground sync and a pull to refresh) gets that
         // run's outcome: a second run would load the same fund price cache, fetch the same
@@ -82,8 +86,11 @@ extension CoreLogic {
             now: Date = .now
         ) async -> Outcome {
             if let current { return await current.value }
+            // A year fetch rewrites the same cache file, so the run starts after it.
+            let fetching = yearFetch
             let task = Task {
                 defer { current = nil }
+                _ = await fetching?.value
                 return await refreshAll(
                     in: ctx, keychain: keychain, crypto: crypto, fundPrices: fundPrices,
                     fundPriceCache: fundPriceCache, now: now)
@@ -93,10 +100,47 @@ extension CoreLogic {
         }
 
         // For a background task about to expire: the run is a task of its own, so cancelling
-        // its caller leaves it going, and iOS suspends the app as soon as the task ends.
+        // its caller leaves it going, and iOS suspends the app as soon as the task ends. A year
+        // fetch goes too, since a run may be waiting for it.
         @MainActor
         public static func cancel() {
             current?.cancel()
+            yearFetch?.cancel()
+        }
+
+        public enum YearOutcome: Equatable, Sendable {
+            case fetched
+            case alreadyHad
+            // Nothing could be asked today, and why.
+            case notToday(String)
+            case failed(String)
+        }
+
+        // A fund's page charts a year of its prices, but a refresh keeps only the weeks it needs.
+        // The year is asked for once per fund, with at most one try a UTC day, within the same
+        // daily cap; a refresh that already fetched the fund today doesn't hold it back. Like a
+        // run it is a task of its own, and the two never overlap: both rewrite the cache file.
+        @MainActor
+        @discardableResult
+        public static func loadYear(
+            isin: String,
+            keychain: any MarketKeys = MarketKeychain(),
+            fundPrices: @escaping (_ apiKey: String) -> any FundPriceSource = { EODHDClient(apiKey: $0) },
+            fundPriceCache: any FundPriceCacheStore = FundPriceCacheFile(),
+            now: Date = .now
+        ) async -> YearOutcome {
+            let running = current, previous = yearFetch
+            let task = Task {
+                _ = await previous?.value
+                _ = await running?.value
+                return await fetchYear(
+                    isin: isin, keychain: keychain, source: fundPrices, store: fundPriceCache,
+                    today: Funds.dayStart(now))
+            }
+            yearFetch = task
+            let outcome = await task.value
+            if yearFetch == task { yearFetch = nil }
+            return outcome
         }
 
         // When the background refresh may next start: the first 6:00 local at least six hours
@@ -506,32 +550,11 @@ extension CoreLogic {
             _ isins: [String], since: [String: Date], store: any FundPriceCacheStore,
             source: any FundPriceSource, today: Date
         ) async -> PriceRefresh {
-            let loaded = store.load()
-            var result = PriceRefresh(cache: loaded ?? FundPriceCache())
+            let (loaded, unreadable) = cacheForToday(store, today: today)
+            var result = PriceRefresh(cache: loaded, unreadableCache: unreadable)
             func save() {
                 do { try store.save(result.cache) } catch { result.saveFailure = "\(error)" }
             }
-            if loaded == nil {
-                // Counts are saved before each request, so a cache last written before today
-                // counted none of today's: start again, and the first request writes over it.
-                // Written today, or at an unknown time, it can't say how many today made: assume
-                // all of them and send nothing, so a cache that can be read again keeps its prices
-                // and held jumps.
-                if let modified = store.modificationDate(), Funds.dayStart(modified) < today {
-                    result.unreadableCache = "it starts again from the prices fetched now"
-                } else {
-                    result.cache.requestDay = today
-                    result.cache.requestCount = fundRequestsPerDay
-                    result.unreadableCache = "no fund prices are fetched today"
-                }
-            }
-            if result.cache.requestDay != today {
-                result.cache.requestDay = today
-                result.cache.requestCount = 0
-                result.cache.failedLookups = [:]
-            }
-            let capReached = "no EODHD requests left today"
-            let notListed = "EODHD doesn't list this ISIN as a fund"
             // A rejected key fails every request the same way, so it ends the run's requests.
             func keepFetching(after error: any Error, isin: String, notFound: String) -> Bool {
                 switch error as? FundPriceError {
@@ -586,7 +609,10 @@ extension CoreLogic {
                     entry.fetchedDay = today
                     accept(quotes, into: &entry)
                     backfill(quotes, into: &entry)
-                    let kept = dailyPricesKept(since: since[isin], today: today)
+                    // A fund whose year was fetched keeps it for its page's chart.
+                    let kept = entry.yearFetchedDay == nil
+                        ? dailyPricesKept(since: since[isin], today: today)
+                        : today.addingTimeInterval(-Double(fundHistoryDays) * 86_400)
                     entry.history.removeAll { $0.date < kept }
                     result.cache.funds[isin] = entry
                 } catch {
@@ -602,6 +628,122 @@ extension CoreLogic {
                 }
             }
             return result
+        }
+
+        private static let capReached = "no EODHD requests left today"
+        private static let notListed = "EODHD doesn't list this ISIN as a fund"
+
+        // The cache with today's request count, and what one that couldn't be read means for
+        // this run.
+        private static func cacheForToday(
+            _ store: any FundPriceCacheStore, today: Date
+        ) -> (cache: FundPriceCache, unreadable: String?) {
+            let loaded = store.load()
+            var cache = loaded ?? FundPriceCache()
+            var unreadable: String?
+            if loaded == nil {
+                // Counts are saved before each request, so a cache last written before today
+                // counted none of today's: start again, and the first request writes over it.
+                // Written today, or at an unknown time, it can't say how many today made: assume
+                // all of them and send nothing, so a cache that can be read again keeps its prices
+                // and held jumps.
+                if let modified = store.modificationDate(), Funds.dayStart(modified) < today {
+                    unreadable = "it starts again from the prices fetched now"
+                } else {
+                    cache.requestDay = today
+                    cache.requestCount = fundRequestsPerDay
+                    unreadable = "no fund prices are fetched today"
+                }
+            }
+            if cache.requestDay != today {
+                cache.requestDay = today
+                cache.requestCount = 0
+                cache.failedLookups = [:]
+                cache.yearAttempts = [:]
+            }
+            return (cache, unreadable)
+        }
+
+        // A lookup first when the cache doesn't know the fund, then the year in one request, taken
+        // in like a refresh's window so the misprint and jump guards apply. Every request is
+        // counted against the daily cap and saved before it goes out, and marks the fund tried
+        // for the day whatever the answer; one cut short by a cancelled task does neither.
+        @MainActor
+        private static func fetchYear(
+            isin: String, keychain: any MarketKeys, source makeSource: (String) -> any FundPriceSource,
+            store: any FundPriceCacheStore, today: Date
+        ) async -> YearOutcome {
+            let loaded = cacheForToday(store, today: today)
+            var cache = loaded.cache
+            if cache.funds[isin]?.yearFetchedDay != nil { return .alreadyHad }
+            if cache.yearAttempts[isin] == today { return .notToday("a year of prices was already asked for today") }
+            if cache.funds[isin] == nil, cache.failedLookups[isin] == today { return .failed(notListed) }
+            let source: any FundPriceSource
+            do {
+                source = makeSource(try keychain.loadEODHD())
+            } catch {
+                return .failed(keyProblem(error, named: "EODHD key"))
+            }
+            let full = YearOutcome.notToday(loaded.unreadable.map { "the fund price cache couldn't be read; \($0)" } ?? capReached)
+            var saveFailure: String?
+            func save() {
+                do { try store.save(cache); saveFailure = nil } catch { saveFailure = "\(error)" }
+            }
+            func send() {
+                cache.requestCount += 1
+                cache.yearAttempts[isin] = today
+                save()
+            }
+            func failed(_ error: any Error, notFound: String) -> YearOutcome {
+                defer { save() }
+                if isCancellation(error) {
+                    cache.requestCount -= 1
+                    cache.yearAttempts[isin] = nil
+                    return .failed("cancelled")
+                }
+                switch error as? FundPriceError {
+                case .unauthorized: return .failed("EODHD rejected the key; check it in Settings")
+                case .rateLimited: cache.requestCount = fundRequestsPerDay
+                case .notFound where cache.funds[isin] == nil: cache.failedLookups[isin] = today
+                default: break
+                }
+                return .failed(describe(error, notFound: notFound))
+            }
+
+            if cache.funds[isin] == nil {
+                guard cache.requestCount < fundRequestsPerDay else { return full }
+                send()
+                do {
+                    let info = try await source.lookup(isin: isin)
+                    cache.funds[isin] = FundPriceCache.Entry(name: info.name, currency: info.currency)
+                    save()
+                } catch {
+                    return failed(error, notFound: notListed)
+                }
+            }
+            guard var entry = cache.funds[isin] else { return .failed(notListed) }
+            guard entry.currency == "EUR" else { return .failed("priced in \(entry.currency), not EUR") }
+            guard cache.requestCount < fundRequestsPerDay else { return full }
+            send()
+            do {
+                let since = today.addingTimeInterval(-Double(fundYearDays) * 86_400)
+                let quotes = try await source.recent(isin: isin, currency: entry.currency, since: since)
+                entry.fetchedDay = today
+                accept(quotes, into: &entry)
+                backfill(quotes, into: &entry)
+                entry.yearFetchedDay = today
+                cache.funds[isin] = entry
+            } catch {
+                // As in a refresh: EODHD has nothing for it today, so a refresh doesn't ask again.
+                if error as? FundPriceError == .notFound {
+                    entry.fetchedDay = today
+                    cache.funds[isin] = entry
+                }
+                return failed(error, notFound: "EODHD has no prices for it")
+            }
+            save()
+            if let saveFailure { return .failed("the prices couldn't be cached: \(saveFailure)") }
+            return .fetched
         }
 
         // Takes a fetched series into the entry. The days after the newest accepted price are
