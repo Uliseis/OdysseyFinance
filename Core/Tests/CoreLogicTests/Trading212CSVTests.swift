@@ -145,6 +145,23 @@ final class Trading212CSVTests: XCTestCase {
         XCTAssertEqual(close.ticker, open.ticker)
     }
 
+    // No cash moves, so a leg priced in dollars needs no rate: every leg is saved in euros.
+    func test_splitLegs_areInEuros_whateverCurrencyTheyName() throws {
+        var close = S.splitClose
+        close["Currency (Total)"] = "USD"
+        XCTAssertEqual(try P.parse(S.csv(S.newer, [close])).first?.currency, "EUR")
+    }
+
+    // The kind says which way units go; they are stored positive however a file prints them.
+    func test_unitsArePositive_forSalesAndSplitLegs() throws {
+        var sell = S.sellEur, close = S.splitClose
+        sell["No. of shares"] = "-10.0000000000"
+        close["No. of shares"] = "-2.5000000000"
+        let rows = try P.parse(S.csv(S.newer, [close, sell]))
+        XCTAssertEqual(rows.map(\.units), [d("2.5"), 10])
+        XCTAssertEqual(rows.last?.amount, 50)
+    }
+
     func test_dividendsAreNet_withTheWithholdingKept_andAnySubtypeIsADividend() throws {
         let rows = try P.parse(S.csv(S.older, S.all))
         let dividend = try XCTUnwrap(rows.first { $0.kind == .dividend })

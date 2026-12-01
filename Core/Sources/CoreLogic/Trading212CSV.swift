@@ -83,18 +83,20 @@ extension CoreLogic {
                 var counter: (amount: Decimal, currency: String)? = nil
                 var fee: (amount: Decimal, currency: String)? = nil
                 var withholding: (amount: Decimal, currency: String)? = nil
+                // Units are positive; the kind says which way they go.
                 switch kind {
                 case .buy, .sell:
                     ticker = try r.required("Ticker")
-                    units = try r.requiredNumber("No. of shares")
+                    units = abs(try r.requiredNumber("No. of shares"))
                     let total = abs(try r.requiredNumber("Total"))
                     amount = kind == .buy ? -total : total
                     currency = try r.required("Currency (Total)")
                 case .splitClose, .splitOpen:
                     ticker = try r.required("Ticker")
-                    units = try r.requiredNumber("No. of shares")
+                    units = abs(try r.requiredNumber("No. of shares"))
+                    // No cash moves, so no wallet and no rate: the market value in Total is ignored.
                     amount = 0
-                    currency = r.text("Currency (Total)") ?? accountCurrency
+                    currency = accountCurrency
                 case .dividend:
                     ticker = try r.required("Ticker")
                     units = try r.number("No. of shares")

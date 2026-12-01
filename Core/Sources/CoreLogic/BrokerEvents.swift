@@ -222,12 +222,13 @@ extension CoreLogic {
             let missing = needed.filter { table[$0] == nil }
             guard missing.isEmpty else { throw ImportError.missingRates(missing.sorted().map { "\($0.day) \($0.currency)" }) }
 
+            let instruments = Instruments(saved: saved, incoming: order.map { incoming[$0]! })
             let inserted = fresh.map { row -> BrokerEvent in
                 let rate = rateNeeded(row).map { table[$0]! }
-                let amountEur = row.currency == eur || row.amount == 0 ? row.amount : Funds.cents(row.amount / rate!)
+                let amountEur = row.currency == eur ? row.amount : Funds.cents(row.amount / rate!)
                 let event = BrokerEvent(
                     id: recordId(accountId: accountId, importKey: row.importKey), account: account, kind: row.kind.rawValue,
-                    occurredAt: row.occurredAt, instrumentKey: positionKinds.contains(row.kind) ? row.ticker : nil,
+                    occurredAt: row.occurredAt, instrumentKey: instruments.key(for: row),
                     ticker: row.ticker, isin: row.isin, name: row.name, units: row.units, amount: row.amount,
                     currency: row.currency, amountEur: amountEur, fxRateUsed: rate, counterAmount: row.counterAmount,
                     counterCurrency: row.counterCurrency, fee: row.fee, feeCurrency: row.feeCurrency,
@@ -291,8 +292,42 @@ extension CoreLogic {
 
         // A conversion paid in euros still needs the rate: its fee and what it bought are in the other currency.
         private static func rateNeeded(_ row: Trading212CSV.Row) -> CurrencyDay? {
-            let foreign = row.currency != eur && row.amount != 0 ? row.currency : row.counterCurrency.flatMap { $0 == eur ? nil : $0 }
+            let foreign = row.currency != eur ? row.currency : row.counterCurrency.flatMap { $0 == eur ? nil : $0 }
             return foreign.map { CurrencyDay(day: rateDay.string(from: row.occurredAt), currency: $0) }
+        }
+
+        // The instrument key of a row: its ticker for trades, split legs and dividends. An ADR fee
+        // takes its ticker when that is an instrument's, else the one instrument with its ISIN,
+        // else the one instrument whose name it prints (older files put the company name in
+        // Ticker, with no ISIN), else what it prints. Known from saved events and the statements.
+        private struct Instruments {
+            var keys = Set<String>()
+            var byISIN: [String: Set<String>] = [:]
+            var byName: [String: Set<String>] = [:]
+
+            init(saved: [BrokerEvent], incoming: [Trading212CSV.Row]) {
+                let reported = saved.compactMap { e in
+                    BrokerEventKind(rawValue: e.kind).flatMap { positionKinds.contains($0) ? e.instrumentKey : nil }
+                        .map { (key: $0, isin: e.isin, name: e.name) }
+                } + incoming.compactMap { r in
+                    positionKinds.contains(r.kind) ? r.ticker.map { (key: $0, isin: r.isin, name: r.name) } : nil
+                }
+                for r in reported {
+                    keys.insert(r.key)
+                    if let isin = r.isin { byISIN[isin, default: []].insert(r.key) }
+                    if let name = r.name { byName[name, default: []].insert(r.key) }
+                }
+            }
+
+            func key(for row: Trading212CSV.Row) -> String? {
+                if positionKinds.contains(row.kind) { return row.ticker }
+                guard row.kind == .fee else { return nil }
+                func only(_ found: Set<String>?) -> String? { found?.count == 1 ? found!.first : nil }
+                if let ticker = row.ticker, keys.contains(ticker) { return ticker }
+                return row.isin.flatMap { only(byISIN[$0]) }
+                    ?? [row.ticker, row.name].compactMap { $0 }.lazy.compactMap { only(byName[$0]) }.first
+                    ?? row.ticker
+            }
         }
 
         // What a statement says about a row. ISIN and name are left out: they are reported as
