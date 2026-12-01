@@ -125,7 +125,7 @@ final class BridgeTrading212Tests: XCTestCase {
         XCTAssertTrue(shown.message.contains("USD 0, never negative"), shown.message)
         XCTAssertTrue(shown.message.contains("units never negative"), shown.message)
         XCTAssertTrue(shown.message.contains("statement net paid in 500 EUR; the app's cost basis 500 EUR"), shown.message)
-        XCTAssertTrue(shown.message.contains("ECB rates: 1 used, 2030-01-04"), shown.message)
+        XCTAssertTrue(shown.message.contains("ECB rates: 1 used, published 2030-01-04, for rows on 2030-01-04"), shown.message)
         XCTAssertEqual(shown.changes.first { $0.label == "2030-01-04 · buy ZZB · 1 units" }?.after, "-107.84 USD = -99.85 EUR")
         XCTAssertEqual(shown.changes.first { $0.label == "2030-01-04 · conversion" }?.after, "-100 EUR → 107.84 USD")
         XCTAssertEqual(shown.changes.first { $0.label == "ZZB units" }?.after, "1")
@@ -166,7 +166,8 @@ final class BridgeTrading212Tests: XCTestCase {
             return try XCTUnwrap(outcome.ops.first?.message)
         }
         XCTAssertEqual(try refusal(importOp([full], [], into: s.stocks)),
-                       "Import refused: no ECB rate for 2030-01-04 USD: propose the import again so the server embeds them")
+                       "Import refused: no ECB rate published in the week up to 2030-01-04 USD: propose the import again so the server "
+                           + "embeds them, with a current ECB file if one was named")
         XCTAssertEqual(try refusal(importOp([full], rates, into: s.funds)),
                        "Import refused: Funds isn't valued from Trading 212: set its live source to t212 first")
         XCTAssertEqual(try refusal(importOp([header + "\nSpin-off,2030-01-02 09:00:00+00:00,,,,,X1,,,,,,,1.00,EUR,,,,,,,,"], [],

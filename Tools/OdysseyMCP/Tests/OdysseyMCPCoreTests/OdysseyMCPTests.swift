@@ -504,7 +504,7 @@ final class OdysseyMCPTests: XCTestCase {
         let message = try XCTUnwrap(op["message"] as? String)
         XCTAssertTrue(message.hasPrefix("4 statement rows: 4 new, 0 already saved"), message)
         XCTAssertTrue(message.contains("USD 110.16, never negative"), message)
-        XCTAssertTrue(message.contains("ECB rates: 2 used, 2030-01-04 to 2030-01-05"), message)
+        XCTAssertTrue(message.contains("ECB rates: 2 used, published 2030-01-04, for rows on 2030-01-04 to 2030-01-05"), message)
         // Saturday takes Friday's rate: 2.16 ÷ 1.08.
         let changes = try XCTUnwrap(op["changes"] as? [[String: Any]])
         XCTAssertEqual(changes.first { ($0["label"] as? String) == "2030-01-05 · interest" }?["after"] as? String, "2.16 USD = 2 EUR")
@@ -519,8 +519,8 @@ final class OdysseyMCPTests: XCTestCase {
         let batch = try BridgeSigning.open(envelope, trusted: [BridgeSigning.keyId(key.publicKey): key.publicKey]).batch
         guard case .importTrading212Statements(_, let csvs, let rates)? = batch.ops.first else { return XCTFail("\(batch.ops)") }
         XCTAssertEqual(csvs.count, 2)
-        XCTAssertEqual(rates, [.init(day: "2030-01-04", currency: "USD", rate: Decimal(string: "1.08")!),
-                               .init(day: "2030-01-05", currency: "USD", rate: Decimal(string: "1.08")!)])
+        XCTAssertEqual(rates, [.init(day: "2030-01-04", currency: "USD", rate: Decimal(string: "1.08")!, published: "2030-01-04"),
+                               .init(day: "2030-01-05", currency: "USD", rate: Decimal(string: "1.08")!, published: "2030-01-04")])
     }
 
     func test_trading212Rates_areFetchedOnlyWhenAForeignWalletNeedsThem() async throws {

@@ -256,6 +256,23 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertTrue(try events(ctx).isEmpty)
     }
 
+    // A rate published more than a week before its day is no rate for it (a stale ECB file, say):
+    // saved, it would value the row for good.
+    func test_aRatePublishedMoreThanAWeekBeforeItsDay_countsAsMissing() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        var stale = rates
+        stale[2] = .init(day: "2030-02-11", currency: "USD", rate: d("1.0907"), published: "2030-02-03")
+        let error = importError {
+            try B.importStatements(csvs: [S.csv(S.newer, S.all)], ecbRates: stale, into: account, in: ctx, now: now)
+        }
+        XCTAssertEqual(error, .missingRates(["2030-02-11 USD"]))
+
+        stale[2] = .init(day: "2030-02-11", currency: "USD", rate: d("1.0907"), published: "2030-02-04")
+        let s = try B.importStatements(csvs: [S.csv(S.newer, S.all)], ecbRates: stale, into: account, in: ctx, now: now)
+        XCTAssertEqual(s.ratesUsed.map { $0.published ?? $0.day }, ["2030-01-04", "2030-01-05", "2030-02-04"])
+    }
+
     func test_aRowThatDiffersFromTheSavedOne_isRefused() throws {
         let ctx = try TransferTestSupport.makeContext()
         let account = try makeAccount(ctx)
@@ -368,10 +385,13 @@ final class BrokerEventImportTests: XCTestCase {
                          EcbRate(date: day("2030-01-02"), currency: "USD", rate: d("1.09")),
                          EcbRate(date: day("2030-01-03"), currency: "GBP", rate: d("0.85"))]
         let needs = [B.CurrencyDay(day: "2030-01-01", currency: "USD"), B.CurrencyDay(day: "2030-01-02", currency: "USD"),
-                     B.CurrencyDay(day: "2030-01-05", currency: "USD"), B.CurrencyDay(day: "2030-01-05", currency: "JPY")]
+                     B.CurrencyDay(day: "2030-01-05", currency: "USD"), B.CurrencyDay(day: "2030-01-05", currency: "JPY"),
+                     B.CurrencyDay(day: "2030-01-10", currency: "USD"), B.CurrencyDay(day: "2030-01-11", currency: "USD")]
+        // A week is the longest the ECB goes without publishing; a day further out has no rate.
         XCTAssertEqual(B.dayRates(for: needs, from: published), [
-            .init(day: "2030-01-02", currency: "USD", rate: d("1.09")),
-            .init(day: "2030-01-05", currency: "USD", rate: d("1.10")),
+            .init(day: "2030-01-02", currency: "USD", rate: d("1.09"), published: "2030-01-02"),
+            .init(day: "2030-01-05", currency: "USD", rate: d("1.10"), published: "2030-01-03"),
+            .init(day: "2030-01-10", currency: "USD", rate: d("1.10"), published: "2030-01-03"),
         ])
     }
 }

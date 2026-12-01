@@ -78,18 +78,31 @@ extension CoreLogic {
 
         // MARK: - Statement import
 
-        // An ECB reference rate for a UTC day ("yyyy-MM-dd"): units of `currency` per euro.
+        // An ECB reference rate for a UTC day ("yyyy-MM-dd"): units of `currency` per euro, and the
+        // day the ECB published it (nil: that same day).
         public struct DayRate: Codable, Equatable, Sendable {
             public let day: String
             public let currency: String
             public let rate: Decimal
+            public let published: String?
 
-            public init(day: String, currency: String, rate: Decimal) {
+            public init(day: String, currency: String, rate: Decimal, published: String? = nil) {
                 self.day = day
                 self.currency = currency
                 self.rate = rate
+                self.published = published
+            }
+
+            // Within a week before its day: the ECB never goes longer without publishing, so an
+            // older rate means the rates were cut short (a stale file, say).
+            var isCurrent: Bool {
+                guard let published else { return true }
+                guard let day = FX.isoDayToDate(day), let on = FX.isoDayToDate(published) else { return false }
+                return on <= day && day.timeIntervalSince(on) <= Double(maxRateAgeDays) * 86_400
             }
         }
+
+        public static let maxRateAgeDays = 7
 
         public struct CurrencyDay: Hashable, Comparable, Sendable {
             public let day: String
@@ -139,8 +152,8 @@ extension CoreLogic {
             public let isinsByTicker: [String: [String]]
             // Deposits minus withdrawals, in EUR.
             public let netPaidInEur: Decimal
-            // The ECB rates the new events were valued at.
-            public let ratesUsed: [CurrencyDay]
+            // The ECB rates the new events were valued at, by day and currency.
+            public let ratesUsed: [DayRate]
 
             public var rows: Int { counts.reduce(0) { $0 + $1.new + $1.alreadySaved } }
         }
@@ -217,14 +230,15 @@ extension CoreLogic {
 
             let unsupported = fresh.filter { $0.kind == .conversion && $0.currency != eur && $0.counterCurrency != eur }
             guard unsupported.isEmpty else { throw ImportError.unsupportedConversions(unsupported.map(\.importKey)) }
-            let table = Dictionary(ecbRates.filter { $0.rate > 0 }.map { (CurrencyDay(day: $0.day, currency: $0.currency), $0.rate) }) { first, _ in first }
+            let usable = ecbRates.filter { $0.rate > 0 && $0.isCurrent }
+            let table = Dictionary(usable.map { (CurrencyDay(day: $0.day, currency: $0.currency), $0) }) { first, _ in first }
             let needed = Set(fresh.compactMap(rateNeeded))
             let missing = needed.filter { table[$0] == nil }
             guard missing.isEmpty else { throw ImportError.missingRates(missing.sorted().map { "\($0.day) \($0.currency)" }) }
 
             let instruments = Instruments(saved: saved, incoming: order.map { incoming[$0]! })
             let inserted = fresh.map { row -> BrokerEvent in
-                let rate = rateNeeded(row).map { table[$0]! }
+                let rate = rateNeeded(row).map { table[$0]!.rate }
                 let amountEur = row.currency == eur ? row.amount : Funds.cents(row.amount / rate!)
                 let event = BrokerEvent(
                     id: recordId(accountId: accountId, importKey: row.importKey), account: account, kind: row.kind.rawValue,
@@ -263,7 +277,7 @@ extension CoreLogic {
                 splitMismatches: after.splitMismatches,
                 isinsByTicker: after.isinsByTicker,
                 netPaidInEur: after.netPaidInEur,
-                ratesUsed: needed.sorted())
+                ratesUsed: needed.sorted().map { table[$0]! })
         }
 
         // The (UTC day, currency) of every row in these statements that touches a wallet other
@@ -273,13 +287,15 @@ extension CoreLogic {
         }
 
         // Each day takes the last rate published on or before it (none on weekends and ECB
-        // holidays). A day with no earlier rate for its currency is left out.
+        // holidays). A day with no rate published in the week up to it is left out, so the
+        // import refuses it rather than value it at an old rate.
         public static func dayRates(for needs: [CurrencyDay], from published: [EcbRate]) -> [DayRate] {
             let byCurrency = Dictionary(grouping: published, by: \.currency).mapValues { $0.sorted { $0.date < $1.date } }
             return needs.compactMap { need in
                 guard let day = FX.isoDayToDate(need.day),
                       let rate = byCurrency[need.currency]?.last(where: { $0.date <= day }) else { return nil }
-                return DayRate(day: need.day, currency: need.currency, rate: rate.rate)
+                let found = DayRate(day: need.day, currency: need.currency, rate: rate.rate, published: rateDay.string(from: rate.date))
+                return found.isCurrent ? found : nil
             }
         }
 
