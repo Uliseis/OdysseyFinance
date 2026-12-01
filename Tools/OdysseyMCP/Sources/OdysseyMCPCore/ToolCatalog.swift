@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import CoreBridge
+import CoreLogic
 import CoreModel
 
 // The read tools. Each answers from the latest snapshot with the app's own CoreLogic and
@@ -10,14 +11,18 @@ public final class ToolCatalog {
     let store: SnapshotStore
     let keys: SigningKeyStore
     let now: @Sendable () -> Date
+    // The ECB's reference rates since 1999, fetched only when a non-euro amount needs one.
+    let ecbRates: @Sendable () async throws -> [EcbRate]
     var drafts: [UUID: Draft] = [:]
     var files: BridgeFiles { store.files }
 
     public init(store: SnapshotStore, keys: SigningKeyStore = KeychainSigningKeyStore(),
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                ecbRates: @escaping @Sendable () async throws -> [EcbRate] = { try await FX.fetchEcb(FX.ecbFullURL) }) {
         self.store = store
         self.keys = keys
         self.now = now
+        self.ecbRates = ecbRates
     }
 
     public nonisolated static let tools: [Tool] = readTools + changeTools
@@ -117,8 +122,11 @@ public final class ToolCatalog {
              is the value check (the latest valuation isn't this reading's value) plus the cash check (broker \
              cash vs what the history leaves: history missing or wrong). The readings check (summary total vs \
              positions + cash) and the per-stock units check are shown, not summed; failing lists the checks \
-             that aren't zero. Without a reading it works at account level from the latest Trading 212 \
-             valuation. Counts events up to the reading or valuation. An incomplete history (a sale of more \
+             that aren't zero; addsUp is true when nothing is unexplained and paid-in matches. Non-euro cash \
+             is valued at the ECB reference rate published on or before the reading (at most a week older), \
+             fetched when a non-euro wallet holds cash; each rate and its date are in the answer. Without a \
+             reading it works at account level from the latest Trading 212 valuation. Counts events up to the \
+             reading or valuation. An incomplete history (a sale of more \
              than is held, a split that doesn't match) is an error naming the stock.
              """,
              ["accountId": uuid("Investment account valued from Trading 212."),
@@ -160,7 +168,7 @@ public final class ToolCatalog {
                 data = try replica.fundPositions(accountId: accountId)
             case "trading212_positions":
                 guard let accountId = try args.uuid("accountId") else { throw ArgumentError("accountId is required") }
-                data = try replica.trading212Positions(accountId: accountId, instrumentKey: args.string("instrumentKey"), now: now)
+                data = try await trading212Positions(replica, accountId: accountId, instrumentKey: args.string("instrumentKey"), now: now)
             case "sync_status": data = try replica.syncStatus(now: now)
             default: throw ArgumentError("Unknown tool \(name)")
             }
@@ -168,6 +176,23 @@ public final class ToolCatalog {
         } catch {
             return Self.result("\(error)", isError: true)
         }
+    }
+
+    // Rates are fetched only when a non-euro wallet holds cash. A failed fetch leaves that cash
+    // unvalued and says why, rather than reaching for an older rate.
+    private func trading212Positions(
+        _ replica: BridgeReplica, accountId: UUID, instrumentKey: String?, now: Date
+    ) async throws -> BridgeQueries.Trading212Positions {
+        var rates: [EcbRate] = []
+        var fetchProblem: String?
+        if try !replica.trading212CurrenciesNeedingRates(accountId: accountId).isEmpty {
+            do { rates = try await ecbRates() } catch { fetchProblem = "Couldn't fetch the ECB's reference rates (\(error))" }
+        }
+        var answer = try replica.trading212Positions(accountId: accountId, instrumentKey: instrumentKey, ecbRates: rates, now: now)
+        if let fetchProblem, answer.breakdown == nil {
+            answer.breakdownProblem = [fetchProblem, answer.breakdownProblem].compactMap { $0 }.joined(separator: ". ")
+        }
+        return answer
     }
 
     private func snapshotAge() throws -> CallTool.Result {
