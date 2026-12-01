@@ -346,4 +346,112 @@ final class FundsTests: XCTestCase {
         XCTAssertEqual(F.value(on: day(30), trades: trades, prices: [:], cash: cash),
                        F.DayValue(date: day(30), valueEur: 260, missingISINs: []))
     }
+
+    // MARK: - Fund series
+
+    private func point(_ n: Int, _ units: String, _ cost: String, _ value: String?) -> F.FundDay {
+        F.FundDay(date: day(n), units: d(units), costEur: d(cost), valueEur: value.map(d))
+    }
+
+    func testSeriesFollowsUnitsFIFOCostAndValueOnEachPriceAndTradeDay() {
+        let trades = [
+            trade(a, 5, .sell, "15", "240"),
+            trade(b, 2, .buy, "4", "40"),
+            trade(a, 1, .buy, "10", "100"),
+            trade(a, 3, .buy, "10", "150"),
+            trade(a, 9, .buy, "1", "20"),
+        ]
+        let prices = [price(0, "10"), price(2, "11"), price(4, "12"), price(5, "16"), price(6, "15"), price(7, "14")]
+
+        let series = F.series(isin: a, trades: trades, prices: prices, through: day(6).addingTimeInterval(20 * 3600))
+
+        XCTAssertEqual(series, [
+            point(1, "10", "100", "100"),
+            point(2, "10", "100", "110"),
+            point(3, "20", "250", "220"),
+            point(4, "20", "250", "240"),
+            // The sale takes the first lot and half the second: cost falls by 175, not by the 240 it raised.
+            point(5, "5", "75", "80"),
+            point(6, "5", "75", "75"),
+        ])
+    }
+
+    func testTheSeriesEndsWithThePositionsUnitsAndCost() throws {
+        let trades = [
+            trade(a, 1, .buy, "3", "100"),
+            trade(a, 2, .sell, "1", "40"),
+            trade(a, 3, .buy, "3", "100"),
+            trade(a, 4, .sell, "1", "40"),
+            trade(b, 4, .buy, "2", "30"),
+        ]
+        let prices = (0...6).map { price($0, "35") }
+
+        let last = try XCTUnwrap(F.series(isin: a, trades: trades, prices: prices, through: day(6)).last)
+        let position = try XCTUnwrap(F.positions(trades).first { $0.isin == a })
+
+        XCTAssertEqual(last.date, day(6))
+        XCTAssertEqual(last.units, position.units)
+        XCTAssertEqual(last.costEur, position.costEur)
+        XCTAssertEqual(last.costEur, d("133.33"), "100/3 then 66.67/2 taken in cents")
+    }
+
+    func testASoldOutFundLeavesAGapUntilItIsBoughtAgainAndEndsOnItsLastHeldDay() {
+        let trades = [
+            trade(a, 1, .buy, "10", "100"),
+            // Rounding dust is no holding.
+            trade(a, 3, .sell, "9.999", "120"),
+            trade(a, 6, .buy, "5", "60"),
+            trade(b, 1, .buy, "4", "40"),
+            trade(b, 4, .sell, "4", "44"),
+        ]
+        let prices = (0...8).map { price($0, "12") }
+
+        XCTAssertEqual(F.series(isin: a, trades: trades, prices: prices, through: day(8)), [
+            point(1, "10", "100", "120"),
+            point(2, "10", "100", "120"),
+            point(6, "5", "60", "60"),
+            point(7, "5", "60", "60"),
+            point(8, "5", "60", "60"),
+        ])
+        XCTAssertEqual(F.series(isin: b, trades: trades, prices: prices, through: day(8)).map(\.date), [day(1), day(2), day(3)])
+    }
+
+    func testTradesBeforeTheFirstPriceStillCountFromThatPrice() {
+        let trades = [
+            trade(a, 0, .buy, "10", "100"),
+            trade(a, 2, .buy, "10", "200"),
+            trade(a, 4, .sell, "5", "80"),
+        ]
+        let prices = [price(10, "10"), price(11, "11")]
+
+        XCTAssertEqual(F.series(isin: a, trades: trades, prices: prices, through: day(11)), [
+            point(10, "15", "250", "150"),
+            point(11, "15", "250", "165"),
+        ])
+    }
+
+    func testADayWithoutAPriceFromTheWeekBeforeHasNoValue() {
+        let trades = [
+            trade(a, 0, .buy, "10", "100"),
+            trade(a, 8, .buy, "10", "100"),
+            trade(a, 10, .buy, "10", "100"),
+        ]
+        let prices = [price(0, "10"), price(1, "11"), price(12, "13")]
+
+        XCTAssertEqual(F.series(isin: a, trades: trades, prices: prices, through: day(12)), [
+            point(0, "10", "100", "100"),
+            point(1, "10", "100", "110"),
+            // The day-1 price is a week old on day 8 and too old on day 10.
+            point(8, "20", "200", "220"),
+            point(10, "30", "300", nil),
+            point(12, "30", "300", "390"),
+        ])
+    }
+
+    func testASeriesNeedsATradeAndAPrice() {
+        let trades = [trade(a, 1, .buy, "10", "100")]
+        XCTAssertEqual(F.series(isin: a, trades: trades, prices: [], through: day(5)), [])
+        XCTAssertEqual(F.series(isin: b, trades: trades, prices: [price(1, "10")], through: day(5)), [])
+        XCTAssertEqual(F.series(isin: a, trades: trades, prices: [price(1, "10")], through: day(0)), [])
+    }
 }
