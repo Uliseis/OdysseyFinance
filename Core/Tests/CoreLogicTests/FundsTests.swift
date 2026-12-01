@@ -291,6 +291,19 @@ final class FundsTests: XCTestCase {
         XCTAssertEqual(breakdown.fundsUnrealisedEur + breakdown.fundsRealisedEur + breakdown.otherEur, breakdown.totalEur)
     }
 
+    // What each fund's row shows has to add up to the breakdown's line exactly.
+    func testAPositionsValueAndGainAreInCentsSoTheirSumMatchesTheBreakdown() throws {
+        let trades = [trade(a, 1, .buy, "1", "10"), trade(b, 1, .buy, "1", "10"), trade(c, 1, .buy, "1", "10")]
+        // a and b gain 1.004 each, 1.00 apiece but 2.008 together; c gains exactly half a cent over 4.70.
+        let positions = F.positions(trades, prices: [a: d("11.004"), b: d("11.004"), c: d("14.705")])
+
+        XCTAssertEqual(positions.map(\.valueEur), [d("11"), d("11"), d("14.71")])
+        XCTAssertEqual(positions.map(\.unrealisedGainEur), [1, 1, d("4.71")], "half a cent rounds away from zero")
+        let breakdown = try XCTUnwrap(F.pnlBreakdown(pnlEur: 10, positions: Array(positions.prefix(2))))
+        XCTAssertEqual(breakdown.fundsUnrealisedEur, 2, "the rows' 1.00 + 1.00, not 2.008 rounded")
+        XCTAssertEqual(breakdown.otherEur, 8)
+    }
+
     func testPnlBreakdownNeedsAPriceForEveryHeldFund() {
         let trades = [trade(a, 1, .buy, "10", "100"), trade(b, 1, .buy, "10", "100"), trade(b, 2, .sell, "10", "90")]
         XCTAssertNil(F.pnlBreakdown(pnlEur: 5, positions: F.positions(trades)), "a has no price")
