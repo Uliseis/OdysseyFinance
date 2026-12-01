@@ -171,6 +171,9 @@ public final class Account {
     @Relationship(deleteRule: .cascade, inverse: \FundTrade.account)
     public var fundTrades: [FundTrade] = []
 
+    @Relationship(deleteRule: .cascade, inverse: \BrokerEvent.account)
+    public var brokerEvents: [BrokerEvent] = []
+
     @Relationship(deleteRule: .cascade, inverse: \TransferRoute.targetAccount)
     public var incomingRoutes: [TransferRoute] = []
 
@@ -639,6 +642,95 @@ public final class FundTrade {
     }
 }
 
+// One row of a stock broker's history (Trading 212): a trade, a split leg, a dividend,
+// interest, a fee, a deposit or withdrawal, or a currency conversion. Positions, P&L and
+// wallet balances derive from these (D20). Kept apart from FundTrade so no fund code sees them.
+@Model
+public final class BrokerEvent {
+    // No random default: the id comes from the account and importKey
+    // (CoreLogic.BrokerEvents.recordId), so the same row saved on two devices is one record.
+    @Attribute(.unique) public var id: UUID
+    public var account: Account?
+    // A BrokerEventKind raw value, kept as a String so an older build still decodes a newer kind.
+    public var kind: String
+    public var occurredAt: Date
+    // What positions are keyed by: the statement's ticker, which survives an ISIN change.
+    public var instrumentKey: String?
+    // Ticker, ISIN and name as reported on the row.
+    public var ticker: String?
+    public var isin: String?
+    public var name: String?
+    public var units: Decimal?
+    // Signed cash into or out of the wallet in `currency`; 0 for split legs.
+    public var amount: Decimal
+    public var currency: String
+    // Signed, in cents; equals amount for EUR.
+    public var amountEur: Decimal?
+    public var fxRateUsed: Decimal?
+    // A conversion's net amount received in the target wallet, and its fee.
+    public var counterAmount: Decimal?
+    public var counterCurrency: String?
+    public var fee: Decimal?
+    public var feeCurrency: String?
+    public var withholdingTax: Decimal?
+    public var withholdingCurrency: String?
+    // "statement" or "api".
+    public var source: String
+    public var importKey: String
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID,
+        account: Account? = nil,
+        kind: String,
+        occurredAt: Date,
+        instrumentKey: String? = nil,
+        ticker: String? = nil,
+        isin: String? = nil,
+        name: String? = nil,
+        units: Decimal? = nil,
+        amount: Decimal,
+        currency: String,
+        amountEur: Decimal? = nil,
+        fxRateUsed: Decimal? = nil,
+        counterAmount: Decimal? = nil,
+        counterCurrency: String? = nil,
+        fee: Decimal? = nil,
+        feeCurrency: String? = nil,
+        withholdingTax: Decimal? = nil,
+        withholdingCurrency: String? = nil,
+        source: String,
+        importKey: String,
+        createdAt: Date = .now,
+        updatedAt: Date = .now
+    ) {
+        self.id = id
+        self.account = account
+        self.kind = kind
+        self.occurredAt = occurredAt
+        self.instrumentKey = instrumentKey
+        self.ticker = ticker
+        self.isin = isin
+        self.name = name
+        self.units = units
+        self.amount = amount
+        self.currency = currency
+        self.amountEur = amountEur
+        self.fxRateUsed = fxRateUsed
+        self.counterAmount = counterAmount
+        self.counterCurrency = counterCurrency
+        self.fee = fee
+        self.feeCurrency = feeCurrency
+        self.withholdingTax = withholdingTax
+        self.withholdingCurrency = withholdingCurrency
+        self.source = source
+        self.importKey = importKey
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
 @Model
 public final class SyncRun {
     @Attribute(.unique) public var id: UUID
@@ -678,7 +770,7 @@ public final class SyncRun {
 // system fields ("lastKnownRecord") per synced record, keyed by the record's UUID.
 // Lets the push layer reuse the server change tag so edits save as updates, not
 // duplicate inserts — the pattern from Apple's CKSyncEngine sample. Never enqueued for
-// push (it's not among the 15 RecordTypes, and only the engine's context writes it).
+// push (it's not among the 16 RecordTypes, and only the engine's context writes it).
 @Model
 public final class SyncRecordMeta {
     @Attribute(.unique) public var id: UUID
@@ -706,6 +798,7 @@ public enum CoreModelSchema {
         SharedExpenseGroup.self,
         PortfolioValuation.self,
         FundTrade.self,
+        BrokerEvent.self,
         SyncRun.self,
         SyncRecordMeta.self,
     ]

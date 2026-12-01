@@ -80,6 +80,21 @@ public enum FundTradeSide: String, Codable, CaseIterable, Sendable {
     case sell
 }
 
+// BrokerEvent.kind is stored as a String on the model; this is the typed view of the kinds
+// this build knows.
+public enum BrokerEventKind: String, Codable, CaseIterable, Sendable {
+    case buy
+    case sell
+    case splitClose
+    case splitOpen
+    case dividend
+    case interest
+    case fee
+    case deposit
+    case withdrawal
+    case conversion
+}
+
 public enum SyncRunStatus: String, Codable, CaseIterable, Sendable {
     case running
     case ok

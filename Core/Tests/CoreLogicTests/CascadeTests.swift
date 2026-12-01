@@ -187,6 +187,45 @@ final class CascadeTests: XCTestCase {
         XCTAssertEqual(survivor?.fundTrades.map(\.id), [kept.id])
     }
 
+    private func makeBrokerEvent(_ account: Account, key: String) -> BrokerEvent {
+        BrokerEvent(id: UUID(), account: account, kind: BrokerEventKind.buy.rawValue, occurredAt: .now,
+                    instrumentKey: "ZZZ", units: 2, amount: -50, currency: "EUR", amountEur: -50,
+                    source: "statement", importKey: key)
+    }
+
+    func testDeletingAccountCascadesToBrokerEvents() throws {
+        let ctx = try makeContext()
+        let account = makeAccount(ctx)
+        let event = makeBrokerEvent(account, key: "test:1")
+        ctx.insert(event)
+        try ctx.save()
+
+        let eventID = event.persistentModelID
+        ctx.delete(account)
+        try ctx.save()
+
+        let remaining = try ctx.fetch(FetchDescriptor<BrokerEvent>())
+        XCTAssertFalse(remaining.contains { $0.persistentModelID == eventID })
+    }
+
+    func testDeletingBrokerEventLeavesAccount() throws {
+        let ctx = try makeContext()
+        let account = makeAccount(ctx)
+        let kept = makeBrokerEvent(account, key: "test:1")
+        let deleted = makeBrokerEvent(account, key: "test:2")
+        ctx.insert(kept)
+        ctx.insert(deleted)
+        try ctx.save()
+
+        let accountID = account.persistentModelID
+        ctx.delete(deleted)
+        try ctx.save()
+
+        let survivor = try ctx.fetch(FetchDescriptor<Account>()).first { $0.persistentModelID == accountID }
+        XCTAssertNotNil(survivor, "Account should survive deleting one of its broker events")
+        XCTAssertEqual(survivor?.brokerEvents.map(\.id), [kept.id])
+    }
+
     // Connection → Accounts → Transactions, transitively, in one delete.
     func testDeletingConnectionCascadesTransitively() throws {
         let ctx = try makeContext()
