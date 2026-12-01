@@ -19,6 +19,7 @@ extension TransferRoute: Touchable {}
 extension SharedExpenseGroup: Touchable {}
 extension PortfolioValuation: Touchable {}
 extension FundTrade: Touchable {}
+extension BrokerEvent: Touchable {}
 // FxRate (write-once, clock == createdAt), SyncRun, SyncRecordMeta intentionally excluded.
 
 public extension ModelContext {
