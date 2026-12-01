@@ -90,7 +90,7 @@ extension CoreLogic {
             let fetching = yearFetch
             let task = Task {
                 defer { current = nil }
-                _ = await fetching?.value
+                await wait(for: fetching)
                 return await refreshAll(
                     in: ctx, keychain: keychain, crypto: crypto, fundPrices: fundPrices,
                     fundPriceCache: fundPriceCache, now: now)
@@ -100,12 +100,23 @@ extension CoreLogic {
         }
 
         // For a background task about to expire: the run is a task of its own, so cancelling
-        // its caller leaves it going, and iOS suspends the app as soon as the task ends. A year
-        // fetch goes too, since a run may be waiting for it.
+        // its caller leaves it going, and iOS suspends the app as soon as the task ends. Year
+        // fetches go too, since a run may be waiting for one: each passes the cancel on to what
+        // it waits for.
         @MainActor
         public static func cancel() {
             current?.cancel()
             yearFetch?.cancel()
+        }
+
+        // Waits for an earlier writer of the cache, cancelling it when this task is cancelled:
+        // awaiting a task doesn't pass a cancel on.
+        private static func wait<T: Sendable>(for task: Task<T, Never>?) async {
+            await withTaskCancellationHandler {
+                _ = await task?.value
+            } onCancel: {
+                task?.cancel()
+            }
         }
 
         public enum YearOutcome: Equatable, Sendable {
@@ -131,8 +142,8 @@ extension CoreLogic {
         ) async -> YearOutcome {
             let running = current, previous = yearFetch
             let task = Task {
-                _ = await previous?.value
-                _ = await running?.value
+                await wait(for: previous)
+                await wait(for: running)
                 return await fetchYear(
                     isin: isin, keychain: keychain, source: fundPrices, store: fundPriceCache,
                     today: Funds.dayStart(now))
@@ -579,6 +590,8 @@ extension CoreLogic {
                         result.notRefreshed[isin] = capReached
                         continue
                     }
+                    // Cancelled, even while it waited for a year fetch, the run sends nothing more.
+                    guard !Task.isCancelled else { break }
                     result.cache.requestCount += 1
                     save()
                     defer { save() }
@@ -601,6 +614,7 @@ extension CoreLogic {
                     result.notRefreshed[isin] = capReached
                     continue
                 }
+                guard !Task.isCancelled else { break }
                 result.cache.requestCount += 1
                 save()
                 defer { save() }
@@ -689,10 +703,13 @@ extension CoreLogic {
             func save() {
                 do { try store.save(cache); saveFailure = nil } catch { saveFailure = "\(error)" }
             }
-            func send() {
+            // False when cancelled, even while it waited: then it sends nothing.
+            func send() -> Bool {
+                guard !Task.isCancelled else { return false }
                 cache.requestCount += 1
                 cache.yearAttempts[isin] = today
                 save()
+                return true
             }
             func failed(_ error: any Error, notFound: String) -> YearOutcome {
                 defer { save() }
@@ -712,7 +729,7 @@ extension CoreLogic {
 
             if cache.funds[isin] == nil {
                 guard cache.requestCount < fundRequestsPerDay else { return full }
-                send()
+                guard send() else { return .failed("cancelled") }
                 do {
                     let info = try await source.lookup(isin: isin)
                     cache.funds[isin] = FundPriceCache.Entry(name: info.name, currency: info.currency)
@@ -724,7 +741,7 @@ extension CoreLogic {
             guard var entry = cache.funds[isin] else { return .failed(notListed) }
             guard entry.currency == "EUR" else { return .failed("priced in \(entry.currency), not EUR") }
             guard cache.requestCount < fundRequestsPerDay else { return full }
-            send()
+            guard send() else { return .failed("cancelled") }
             do {
                 let since = today.addingTimeInterval(-Double(fundYearDays) * 86_400)
                 let quotes = try await source.recent(isin: isin, currency: entry.currency, since: since)

@@ -62,9 +62,9 @@ final class FundPriceYearTests: XCTestCase {
         keys = FakeKeys(eodhd: key)
     }
 
-    private func loadYear(at time: Date? = nil) async -> R.YearOutcome {
+    private func loadYear(_ isin: String? = nil, at time: Date? = nil) async -> R.YearOutcome {
         let source = self.source!
-        return await R.loadYear(isin: a, keychain: keys!, fundPrices: { [key] apiKey in
+        return await R.loadYear(isin: isin ?? a, keychain: keys!, fundPrices: { [key] apiKey in
             XCTAssertEqual(apiKey, key)
             return source
         }, fundPriceCache: cache!, now: time ?? now)
@@ -354,6 +354,31 @@ final class FundPriceYearTests: XCTestCase {
         XCTAssertEqual(source.latests, [a, b], "and doesn't fetch it again the same day")
         XCTAssertEqual(cache.saves.map(\.requestCount), [1, 1, 2, 2, 3, 3, 4, 4])
         XCTAssertEqual(cache.cache.funds[a]?.history.map(\.date), yearOfA.map(\.day))
+    }
+
+    // What an expiring background task calls, with a year fetch going, a run waiting for it and
+    // another year fetch waiting for both.
+    func testCancelReachesEveryQueuedYearFetchAndTheRunWaitingOnThem() async throws {
+        let ctx = try S.makeContext()
+        _ = try makeAccount(ctx)
+        source.delay = .seconds(5)
+        let first = Task { await loadYear() }
+        while source.lookups.isEmpty { await Task.yield() }
+        let refresh = Task { await run(ctx) }
+        let second = Task { await loadYear(b) }
+        try await Task.sleep(for: .milliseconds(50))
+
+        let cancelled = ContinuousClock.now
+        R.cancel()
+        let outcome = await refresh.value
+        let outcomes = [await first.value, await second.value]
+
+        XCTAssertLessThan(ContinuousClock.now - cancelled, .seconds(2), "nothing waits out a request")
+        XCTAssertEqual(outcomes, [.failed("cancelled"), .failed("cancelled")])
+        XCTAssertEqual(source.lookups, [a], "no request after the cancel")
+        XCTAssertEqual(source.latests, [])
+        XCTAssertEqual(cache.cache.requestCount, 0)
+        XCTAssertTrue(outcome.updated.isEmpty)
     }
 
     func testARefreshAfterTheYearKeepsItsDays() async throws {
