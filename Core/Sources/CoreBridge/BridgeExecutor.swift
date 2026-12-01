@@ -515,6 +515,28 @@ public enum BridgeExecutor {
             step.undo = [.setLiveSource(accountId: accountId, source: was)]
             step.message = wanted == nil ? "Valued by typed valuations only" : "The phone values it from \(sourceText(wanted))"
 
+        case .importTrading212Statements(let accountId, let csvs, let ecbRates):
+            let account = try fetchOne(Account.self, accountId, "account", in: ctx)
+            let summary: CoreLogic.BrokerEvents.ImportSummary
+            do {
+                summary = try CoreLogic.BrokerEvents.importStatements(
+                    csvs: csvs, ecbRates: ecbRates, into: account, in: ctx, now: now)
+            } catch {
+                throw BridgeExecutorError.invalid("Import refused: " + trading212ImportReason(error, account: account.displayName))
+            }
+            let inserted = try brokerEvents(summary.inserted, in: ctx)
+            if !inserted.isEmpty {
+                // Instruments held after the import, and any whose units it moved.
+                step.changes = inserted.map { change($0, before: nil, after: eventText($0)) }
+                    + summary.units.filter { $0.after != 0 || $0.before != $0.after }.map { u in
+                        BridgeChange(id: nil, label: "\(u.key) units", before: u.before == u.after ? nil : "\(u.before)",
+                                     after: "\(u.after)")
+                    }
+                step.undo = [.deleteBrokerEvents(ids: inserted.map(\.id))]
+            }
+            let basis = try CoreLogic.Investments.loadMetrics(for: [account], in: ctx)[accountId]?.costBasisEur
+            step.message = trading212Message(summary, costBasisEur: basis)
+
         case .restoreCategories(let restores):
             for r in restores {
                 let t = try transaction(r.txId, in: ctx)
@@ -559,6 +581,17 @@ public enum BridgeExecutor {
             }
             try ctx.saveTouchingChanges()
             step.message = "\(deleteIds.count) imported trades removed, \(step.changes.count - deleteIds.count) restored"
+
+        case .deleteBrokerEvents(let ids):
+            let events = try brokerEvents(ids, in: ctx)
+            let missing = Set(ids).subtracting(events.map(\.id))
+            guard missing.isEmpty else {
+                throw BridgeExecutorError.notFound("broker events " + missing.map(\.uuidString).sorted().joined(separator: ", "))
+            }
+            step.changes = events.map { change($0, before: eventText($0), after: nil) }
+            events.forEach(ctx.delete)
+            try ctx.saveTouchingChanges()
+            step.message = "\(events.count) imported broker events removed"
         }
     }
 
@@ -596,6 +629,13 @@ public enum BridgeExecutor {
 
     private static func fundTrades(of accountId: UUID, in ctx: ModelContext) throws -> [FundTrade] {
         try ctx.fetch(FetchDescriptor<FundTrade>(predicate: #Predicate { $0.account?.id == accountId }))
+    }
+
+    // In time order. One fetch: an import can add a whole history.
+    private static func brokerEvents(_ ids: [UUID], in ctx: ModelContext) throws -> [BrokerEvent] {
+        let wanted = Set(ids)
+        return try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { wanted.contains($0.id) }))
+            .sorted { ($0.occurredAt, $0.importKey) < ($1.occurredAt, $1.importKey) }
     }
 
     private static func investmentAccount(_ id: UUID, in ctx: ModelContext) throws -> Account {
@@ -656,6 +696,91 @@ public enum BridgeExecutor {
         }
     }
 
+    private static func trading212ImportReason(_ error: Error, account: String) -> String {
+        // A wrong file or account can name every row; the first ten say enough.
+        func list(_ items: [String]) -> String {
+            items.prefix(10).joined(separator: ", ") + (items.count > 10 ? " and \(items.count - 10) more" : "")
+        }
+        guard let e = error as? CoreLogic.BrokerEvents.ImportError else { return "\(error)" }
+        switch e {
+        case .notInvestmentAccount:
+            return "\(account) isn't an investment account"
+        case .archived:
+            return "\(account) is archived"
+        case .notTrading212:
+            return "\(account) isn't valued from Trading 212: set its live source to t212 first"
+        case .hasFundTrades:
+            return "\(account) holds fund trades; a Trading 212 history goes on an account of its own"
+        case .apiEventsPresent:
+            return "\(account) already has events from the Trading 212 API, and statement rows can't be matched against them yet"
+        case .unreadable(let file, let parse):
+            return "statement \(file)" + trading212ParseText(parse)
+        case .conflictingRows(let keys):
+            return "the statements disagree on \(list(keys))"
+        case .changedRows(let keys):
+            return "these rows differ from the ones saved, which are never overwritten: \(list(keys))"
+        case .unsupportedConversions(let keys):
+            return "conversions between two currencies other than the euro aren't supported: \(list(keys))"
+        case .missingRates(let days):
+            return "no ECB rate for \(list(days)): propose the import again so the server embeds them"
+        }
+    }
+
+    private static func trading212ParseText(_ e: CoreLogic.Trading212CSV.ParseError) -> String {
+        switch e {
+        case .missingColumns(let columns):
+            return ": its header lacks \(columns.joined(separator: ", ")); is it Trading 212's transaction history export?"
+        case .unknownAction(let line, let action):
+            return ", line \(line): \(action) isn't an action this app knows"
+        case .unsupportedAction(let line, let action):
+            return ", line \(line): \(action) isn't supported"
+        case .missingColumn(let line, let action, let column):
+            return ", line \(line): a \(action) needs a \(column) column, which the file lacks"
+        case .missingValue(let line, let column):
+            return ", line \(line): no \(column)"
+        case .invalidNumber(let line, let column, let text):
+            return ", line \(line): \(column) can't be read: \(text)"
+        case .invalidTime(let line, let text):
+            return ", line \(line): the time can't be read: \(text)"
+        case .duplicateId(let line, let id):
+            return ", line \(line): the ID \(id) appears twice"
+        case .inconsistent(let line, let why):
+            return ", line \(line): \(why)"
+        }
+    }
+
+    // New and saved rows per kind, the wallets, the checks on units and splits, and money paid in.
+    private static func trading212Message(_ s: CoreLogic.BrokerEvents.ImportSummary, costBasisEur: Decimal?) -> String {
+        func day(_ date: Date?) -> String { date?.formatted(.iso8601.year().month().day()) ?? "?" }
+        let new = s.counts.reduce(0) { $0 + $1.new }
+        var rows = "\(s.rows) statement rows: \(new) new, \(s.rows - new) already saved"
+        if !s.counts.isEmpty {
+            rows += " (new/saved: " + s.counts.map { "\($0.kind.rawValue) \($0.new)/\($0.alreadySaved)" }.joined(separator: ", ") + ")"
+        }
+        let wallets: [String] = s.wallets.map { w in
+            let low = w.lowest < 0 ? "below zero at \(toCents(w.lowest)) on \(day(w.lowestAt)): history is missing" : "never negative"
+            return "\(w.currency) \(toCents(w.balance)), \(low)"
+        }
+        let isins: [String] = s.isinsByTicker.keys.sorted().map { "\($0) (\(s.isinsByTicker[$0]!.joined(separator: ", ")))" }
+        let basis = costBasisEur.map { "\(toCents($0)) EUR" } ?? "none"
+        var rates = "no ECB rates needed"
+        if let first = s.ratesUsed.first?.day, let last = s.ratesUsed.last?.day {
+            rates = "ECB rates: \(s.ratesUsed.count) used, " + (first == last ? first : "\(first) to \(last)")
+        }
+        let lines: [String] = [
+            rows,
+            "wallets: " + (wallets.isEmpty ? "none" : wallets.joined(separator: "; ")),
+            s.negativeUnits.isEmpty ? "units never negative"
+                : "units go below zero for \(s.negativeUnits.joined(separator: ", ")): a buy is missing",
+            s.splitMismatches.isEmpty ? "every split closes the units held"
+                : "a split doesn't close the units held, or lacks a leg, for \(s.splitMismatches.joined(separator: ", "))",
+            isins.isEmpty ? "no ticker with more than one ISIN" : "tickers with more than one ISIN: \(isins.joined(separator: "; "))",
+            "statement net paid in \(toCents(s.netPaidInEur)) EUR; the app's cost basis \(basis)",
+            rates,
+        ]
+        return lines.joined(separator: ". ")
+    }
+
     // Mirror rows booked and removed by a route change, labelled before they go.
     private static func mirrorChanges(in ctx: ModelContext, _ body: () throws -> Any) throws -> [BridgeChange] {
         func mirrors() throws -> [UUID: Transaction] {
@@ -684,6 +809,19 @@ public enum BridgeExecutor {
     private static func change(_ t: FundTrade, before: String?, after: String?) -> BridgeChange {
         let day = t.tradeDate.formatted(.iso8601.year().month().day())
         return BridgeChange(id: t.id, label: "\(day) · \(t.side.rawValue) \(t.isin) · \(t.units) units", before: before, after: after)
+    }
+
+    private static func change(_ e: BrokerEvent, before: String?, after: String?) -> BridgeChange {
+        let day = e.occurredAt.formatted(.iso8601.year().month().day())
+        let what = [e.kind, e.instrumentKey ?? e.ticker].compactMap { $0 }.joined(separator: " ")
+        return BridgeChange(id: e.id, label: "\(day) · \(what)" + (e.units.map { " · \($0) units" } ?? ""), before: before, after: after)
+    }
+
+    private static func eventText(_ e: BrokerEvent) -> String {
+        var text = "\(e.amount) \(e.currency)"
+        if e.currency != "EUR", e.amount != 0, let eur = e.amountEur { text += " = \(eur) EUR" }
+        if let received = e.counterAmount, let currency = e.counterCurrency { text += " → \(received) \(currency)" }
+        return text
     }
 
     private static func tradeText(_ amountEur: Decimal, _ switchGroupId: UUID?) -> String {

@@ -232,10 +232,12 @@ struct ClaudeOpSection: View {
         case "setBrokerCashAnchor": "Set Broker Cash"
         case "setCostBasisOpening": "Set Amount Paid In"
         case "setLiveSource": "Set Value Source"
+        case "importTrading212Statements": "Import Trading 212 History"
         case "restoreCategories": "Restore Categories"
         case "deleteCategory": "Remove Category"
         case "deleteValuation": "Remove Valuation"
         case "restoreFundTrades": "Undo Fund Import"
+        case "deleteBrokerEvents": "Undo Trading 212 Import"
         default: op
         }
     }
