@@ -25,7 +25,7 @@ struct FundDetail {
     let position: CoreLogic.Funds.Position
     let priceCurrency: String?
     let priceDay: Date?
-    let hasYear: Bool
+    let wantsYear: Bool
     let series: [CoreLogic.Funds.FundDay]
     let annualReturn: CoreLogic.Investments.AnnualReturn?
     // Newest first.
@@ -36,12 +36,6 @@ struct FundDetail {
     var firstTradeDay: Date? { trades.last?.trade.date }
     var lastTradeDay: Date? { trades.first?.trade.date }
     var totalGainEur: Decimal? { position.unrealisedGainEur.map { $0 + position.realisedGainEur } }
-
-    // Held, or sold within the year a fetch reaches, so the year can show it.
-    var wantsYear: Bool {
-        guard !hasYear else { return false }
-        return isHeld || lastTradeDay.map { Date.now.timeIntervalSince($0) < 365 * 86_400 } ?? false
-    }
 
     @MainActor
     static func load(_ route: FundRoute, in ctx: ModelContext, now: Date = .now) -> FundDetail? {
@@ -59,7 +53,8 @@ struct FundDetail {
         let prices = entry?.currency == "EUR" ? entry?.dailyPrices ?? [] : []
         return FundDetail(
             isin: route.isin, name: entry?.name, position: position, priceCurrency: entry?.currency,
-            priceDay: entry?.priceDay, hasYear: entry?.yearFetchedDay != nil,
+            priceDay: entry?.priceDay,
+            wantsYear: CoreLogic.InvestmentRefresh.wantsYear(isin: route.isin, trades: all, cache: cache, now: now),
             series: CoreLogic.Funds.series(isin: route.isin, trades: all, prices: prices, through: now),
             annualReturn: CoreLogic.Funds.annualReturn(isin: route.isin, trades: all, valueEur: position.valueEur, now: now),
             trades: trades)

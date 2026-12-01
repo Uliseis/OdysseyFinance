@@ -129,6 +129,16 @@ extension CoreLogic {
             case cancelled
         }
 
+        // Whether a fund's page asks for its year: not fetched yet, and held, or sold recently
+        // enough that a year of prices still reaches the days it was held.
+        public static func wantsYear(isin: String, trades: [Funds.Trade], cache: FundPriceCache, now: Date) -> Bool {
+            guard cache.funds[isin]?.yearFetchedDay == nil else { return false }
+            let own = trades.filter { $0.isin == isin }
+            guard let last = own.map(\.date).max() else { return false }
+            let held = Funds.positions(own).first.map { $0.units > 0 } ?? false
+            return held || now.timeIntervalSince(last) < Double(fundYearDays) * 86_400
+        }
+
         // A fund's page charts a year of its prices, but a refresh keeps only the weeks it needs.
         // The year is asked for once per fund, with at most one try a UTC day, within the same
         // daily cap; a refresh that already fetched the fund today doesn't hold it back. Like a
