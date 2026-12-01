@@ -16,6 +16,7 @@ struct FundHoldings {
         var label: String { name ?? position.isin }
     }
 
+    let accountId: UUID
     let held: [Fund]
     let sold: [Fund]
     let realisedEur: Decimal
@@ -23,6 +24,10 @@ struct FundHoldings {
     let brokerCashEur: Decimal?
     // The span of the held funds' newest prices; nil when none has one.
     let priceDays: ClosedRange<Date>?
+
+    var positions: [CoreLogic.Funds.Position] { (held + sold).map(\.position) }
+
+    func route(_ fund: Fund) -> FundRoute { FundRoute(accountId: accountId, isin: fund.id) }
 
     // nil when the account has no fund trades.
     @MainActor
@@ -36,6 +41,7 @@ struct FundHoldings {
         }
         let held = funds.filter { $0.position.units > 0 }.sorted { $0.label < $1.label }
         return FundHoldings(
+            accountId: account.id,
             held: held,
             sold: funds.filter { $0.position.units == 0 }.sorted { $0.label < $1.label },
             realisedEur: funds.reduce(0) { $0 + $1.position.realisedGainEur },
@@ -52,12 +58,16 @@ struct FundsSection: View {
     var body: some View {
         Section {
             if let holdings {
-                ForEach(holdings.held) { HeldFundRow(fund: $0) }
+                ForEach(holdings.held) { fund in
+                    NavigationLink(value: holdings.route(fund)) { HeldFundRow(fund: fund) }
+                }
                 if !holdings.sold.isEmpty {
                     DisclosureGroup("Sold (\(holdings.sold.count))") {
                         ForEach(holdings.sold) { fund in
-                            LabeledContent(fund.label) {
-                                SignedMoney(amount: fund.position.realisedGainEur)
+                            NavigationLink(value: holdings.route(fund)) {
+                                LabeledContent(fund.label) {
+                                    SignedMoney(amount: fund.position.realisedGainEur)
+                                }
                             }
                         }
                     }
@@ -81,7 +91,7 @@ struct FundsSection: View {
         } footer: {
             Text(holdings == nil
                  ? "Import MyInvestor's orders and cash movements to follow each fund's units, cost and gains."
-                 : "Units and cost from the imported orders, first in, first out. Prices from EODHD, a day behind.")
+                 : "Units and cost from the imported orders, first in, first out. Prices from EODHD, a day behind. Tap a fund for its value over time and trades.")
         }
     }
 }
@@ -128,7 +138,7 @@ private struct HeldFundRow: View {
 }
 
 // A gain or loss: signed, and coloured by its sign.
-private struct SignedMoney: View {
+struct SignedMoney: View {
     let amount: Decimal
     var font: Font = .body
 
