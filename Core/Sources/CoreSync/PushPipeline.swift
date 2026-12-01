@@ -75,6 +75,7 @@ public enum PushPipeline {
         fetch(SharedExpenseGroup.self)
         fetch(PortfolioValuation.self)
         fetch(FundTrade.self)
+        fetch(BrokerEvent.self)
         fetch(SyncRun.self)
         return pendingChanges(inserted: models, updated: [], deleted: [])
     }
@@ -111,7 +112,7 @@ public enum PushPipeline {
     static func cascadeDescendantIDs(_ m: any PersistentModel) -> [UUID] {
         if let a = m as? Account {
             return a.transactions.flatMap { [$0.id] + cascadeDescendantIDs($0) }
-                + a.valuations.map(\.id) + a.fundTrades.map(\.id)
+                + a.valuations.map(\.id) + a.fundTrades.map(\.id) + a.brokerEvents.map(\.id)
                 + a.incomingRoutes.map(\.id) + a.outgoingRoutes.map(\.id)
         }
         if let t = m as? Transaction {
@@ -191,6 +192,9 @@ public enum PushPipeline {
         if let m = ModelSnapshots.find(fundTrade: uuid, in: ctx) {
             return RecordCoding.encode(ModelSnapshots.snapshot(m))
         }
+        if let m = ModelSnapshots.find(brokerEvent: uuid, in: ctx) {
+            return RecordCoding.encode(ModelSnapshots.snapshot(m))
+        }
         if let m = ModelSnapshots.find(accountGroup: uuid, in: ctx) {
             return RecordCoding.encode(ModelSnapshots.snapshot(m))
         }
@@ -219,6 +223,7 @@ public enum PushPipeline {
         if let x = m as? Budget { return x.id }
         if let x = m as? PortfolioValuation { return x.id }
         if let x = m as? FundTrade { return x.id }
+        if let x = m as? BrokerEvent { return x.id }
         if let x = m as? AccountGroup { return x.id }
         if let x = m as? AccountSpace { return x.id }
         if let x = m as? Connection { return x.id }

@@ -441,6 +441,58 @@ public struct FundTradeSnapshot: SyncSnapshot {
     }
 }
 
+public struct BrokerEventSnapshot: SyncSnapshot {
+    public let id: UUID
+    public let accountId: UUID?
+    // Raw, so a kind added by a later build still syncs through this one.
+    public let kind: String
+    public let occurredAt: Date
+    public let instrumentKey: String?
+    public let ticker: String?
+    public let isin: String?
+    public let name: String?
+    public let units: Decimal?
+    public let amount: Decimal
+    public let currency: String
+    public let amountEur: Decimal?
+    public let fxRateUsed: Decimal?
+    public let counterAmount: Decimal?
+    public let counterCurrency: String?
+    public let fee: Decimal?
+    public let feeCurrency: String?
+    public let withholdingTax: Decimal?
+    public let withholdingCurrency: String?
+    public let source: String
+    public let importKey: String
+    public let createdAt: Date
+    public let updatedAt: Date
+    public var clock: Date { updatedAt }
+
+    public init(
+        id: UUID, accountId: UUID?,
+        kind: String, occurredAt: Date,
+        instrumentKey: String? = nil, ticker: String? = nil, isin: String? = nil, name: String? = nil,
+        units: Decimal? = nil, amount: Decimal, currency: String,
+        amountEur: Decimal? = nil, fxRateUsed: Decimal? = nil,
+        counterAmount: Decimal? = nil, counterCurrency: String? = nil,
+        fee: Decimal? = nil, feeCurrency: String? = nil,
+        withholdingTax: Decimal? = nil, withholdingCurrency: String? = nil,
+        source: String, importKey: String,
+        createdAt: Date, updatedAt: Date
+    ) {
+        self.id = id; self.accountId = accountId
+        self.kind = kind; self.occurredAt = occurredAt
+        self.instrumentKey = instrumentKey; self.ticker = ticker; self.isin = isin; self.name = name
+        self.units = units; self.amount = amount; self.currency = currency
+        self.amountEur = amountEur; self.fxRateUsed = fxRateUsed
+        self.counterAmount = counterAmount; self.counterCurrency = counterCurrency
+        self.fee = fee; self.feeCurrency = feeCurrency
+        self.withholdingTax = withholdingTax; self.withholdingCurrency = withholdingCurrency
+        self.source = source; self.importKey = importKey
+        self.createdAt = createdAt; self.updatedAt = updatedAt
+    }
+}
+
 public struct SyncRunSnapshot: SyncSnapshot {
     public let id: UUID
     public let connector: Connector

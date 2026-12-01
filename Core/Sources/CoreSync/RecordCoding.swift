@@ -466,6 +466,64 @@ public enum RecordCoding {
         )
     }
 
+    // MARK: - BrokerEvent
+
+    public static func encode(_ s: BrokerEventSnapshot) -> CKRecord {
+        let r = makeRecord(RecordType.brokerEvent, id: s.id)
+        r["accountId"] = s.accountId?.uuidString as CKRecordValue?
+        r["kind"] = s.kind as CKRecordValue
+        r["occurredAt"] = s.occurredAt as CKRecordValue
+        r["instrumentKey"] = s.instrumentKey as CKRecordValue?
+        r["ticker"] = s.ticker as CKRecordValue?
+        r["isin"] = s.isin as CKRecordValue?
+        r["name"] = s.name as CKRecordValue?
+        r["units"] = s.units.map(decimalString) as CKRecordValue?
+        r["amount"] = decimalString(s.amount) as CKRecordValue
+        r["currency"] = s.currency as CKRecordValue
+        r["amountEur"] = s.amountEur.map(decimalString) as CKRecordValue?
+        r["fxRateUsed"] = s.fxRateUsed.map(decimalString) as CKRecordValue?
+        r["counterAmount"] = s.counterAmount.map(decimalString) as CKRecordValue?
+        r["counterCurrency"] = s.counterCurrency as CKRecordValue?
+        r["fee"] = s.fee.map(decimalString) as CKRecordValue?
+        r["feeCurrency"] = s.feeCurrency as CKRecordValue?
+        r["withholdingTax"] = s.withholdingTax.map(decimalString) as CKRecordValue?
+        r["withholdingCurrency"] = s.withholdingCurrency as CKRecordValue?
+        r["source"] = s.source as CKRecordValue
+        r["importKey"] = s.importKey as CKRecordValue
+        r["createdAt"] = s.createdAt as CKRecordValue
+        r["updatedAt"] = s.updatedAt as CKRecordValue
+        return r
+    }
+
+    public static func decodeBrokerEvent(_ r: CKRecord) throws -> BrokerEventSnapshot {
+        try validate(r, RecordType.brokerEvent)
+        return BrokerEventSnapshot(
+            id: try uuid(r),
+            accountId: try optionalUUID(r, "accountId"),
+            kind: try requireString(r, "kind"),
+            occurredAt: try requireDate(r, "occurredAt"),
+            instrumentKey: optionalString(r, "instrumentKey"),
+            ticker: optionalString(r, "ticker"),
+            isin: optionalString(r, "isin"),
+            name: optionalString(r, "name"),
+            units: try optionalDecimal(r, "units"),
+            amount: try requireDecimal(r, "amount"),
+            currency: try requireString(r, "currency"),
+            amountEur: try optionalDecimal(r, "amountEur"),
+            fxRateUsed: try optionalDecimal(r, "fxRateUsed"),
+            counterAmount: try optionalDecimal(r, "counterAmount"),
+            counterCurrency: optionalString(r, "counterCurrency"),
+            fee: try optionalDecimal(r, "fee"),
+            feeCurrency: optionalString(r, "feeCurrency"),
+            withholdingTax: try optionalDecimal(r, "withholdingTax"),
+            withholdingCurrency: optionalString(r, "withholdingCurrency"),
+            source: try requireString(r, "source"),
+            importKey: try requireString(r, "importKey"),
+            createdAt: try requireDate(r, "createdAt"),
+            updatedAt: try requireDate(r, "updatedAt")
+        )
+    }
+
     // MARK: - SyncRun
 
     public static func encode(_ s: SyncRunSnapshot) -> CKRecord {

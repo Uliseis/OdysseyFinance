@@ -70,6 +70,20 @@ final class ClearedFieldSyncTests: XCTestCase {
         XCTAssertEqual(server["isTransfer"] as? Bool, false)
     }
 
+    func test_aClearedBrokerEventAmount_reachesTheServer() throws {
+        let ctx = try makeContext()
+        let id = UUID()
+        let server = RecordCoding.encode(Build.brokerEvent(id: id, updatedAt: t0))
+        SyncRecordStore.store(server, in: ctx)
+        ModelSnapshots.insertOrUpdate(Build.brokerEvent(id: id, amountEur: nil, updatedAt: t1), in: ctx)
+        try ctx.save()
+
+        let pushed = try XCTUnwrap(PushPipeline.buildRecord(for: SyncZone.recordID(for: id), in: ctx))
+        serverApply(pushed, onto: server)
+        XCTAssertNil(server["amountEur"])
+        XCTAssertEqual(server["updatedAt"] as? Date, t1)
+    }
+
     // The push conflict check compares clocks; each type stores its clock under its own key.
     func test_everyRecordTypeExposesItsClock() {
         func check<S: SyncSnapshot>(_ s: S, _ encode: (S) -> CKRecord) {
@@ -90,6 +104,7 @@ final class ClearedFieldSyncTests: XCTestCase {
         check(Build.sharedExpenseGroup(), RecordCoding.encode)
         check(Build.portfolioValuation(), RecordCoding.encode)
         check(Build.fundTrade(updatedAt: t1), RecordCoding.encode)
+        check(Build.brokerEvent(updatedAt: t1), RecordCoding.encode)
         check(Build.syncRun(startedAt: t1), RecordCoding.encode)
     }
 

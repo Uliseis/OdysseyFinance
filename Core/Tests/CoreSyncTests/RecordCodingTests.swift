@@ -166,6 +166,38 @@ final class RecordCodingTests: XCTestCase {
         XCTAssertEqual(decoded, snap)
     }
 
+    func test_brokerEvent_roundTrip_keepsTenDecimalUnits() throws {
+        let snap = Build.brokerEvent()
+        let record = RecordCoding.encode(snap)
+        XCTAssertEqual(record.recordType, RecordType.brokerEvent)
+        XCTAssertEqual(record.recordID.zoneID, SyncZone.id)
+        XCTAssertEqual(record["units"] as? String, "1.2345678901")
+        let decoded = try RecordCoding.decodeBrokerEvent(record)
+        XCTAssertEqual(decoded, snap)
+        XCTAssertEqual(decoded.units, Decimal(string: "1.2345678901"))
+    }
+
+    func test_brokerEvent_withoutOptionals_roundTrip() throws {
+        let snap = BrokerEventSnapshot(
+            id: UUID(), accountId: nil,
+            kind: BrokerEventKind.splitOpen.rawValue, occurredAt: Build.epoch,
+            amount: 0, currency: "EUR",
+            source: "api", importKey: "test:v1:A2",
+            createdAt: Build.epoch, updatedAt: Build.later
+        )
+        let decoded = try RecordCoding.decodeBrokerEvent(RecordCoding.encode(snap))
+        XCTAssertEqual(decoded, snap)
+        XCTAssertNil(decoded.units)
+        XCTAssertNil(decoded.amountEur)
+    }
+
+    // A kind added by a later build must still decode here, not drop the record.
+    func test_brokerEvent_unknownKind_decodesAsItsRawValue() throws {
+        let record = RecordCoding.encode(Build.brokerEvent())
+        record["kind"] = "spinOff" as CKRecordValue
+        XCTAssertEqual(try RecordCoding.decodeBrokerEvent(record).kind, "spinOff")
+    }
+
     func test_syncRun_roundTrip() throws {
         let snap = Build.syncRun()
         let record = RecordCoding.encode(snap)
