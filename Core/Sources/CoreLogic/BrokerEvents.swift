@@ -176,8 +176,9 @@ extension CoreLogic {
             case conflictingRows([String])
             // Import keys whose content differs from the event saved under that key.
             case changedRows([String])
-            // "<new key> is <other key>": a row without an ID matching, but for its ticker and name,
-            // one saved or in another statement under a different key (a later export renamed it).
+            // "<new key> is <other key>": a row without an ID sharing its kind, second and currency with
+            // one saved or only in another statement under a different key (a later export rewrote its
+            // ticker, name or amount).
             case rekeyedRows([String])
             // Conversions between two currencies other than the euro.
             case unsupportedConversions([String])
@@ -237,23 +238,27 @@ extension CoreLogic {
             guard changed.isEmpty else { throw ImportError.changedRows(changed) }
             let fresh = order.filter { existing[$0] == nil }.map { incoming[$0]! }
 
-            // A key without an ID holds the ticker, which a later export can rewrite. A new such row
-            // that matches, ticker and name aside, a saved event no statement here still keys the old
-            // way, or a row only another statement holds, is the same row: refused, never saved twice.
-            // Rows alike in one statement are different rows (two dividends, say).
-            let incomingKeys = Set(order)
-            let savedByPrint = Dictionary(saved.filter { !incomingKeys.contains($0.importKey) }.map { (Print($0), $0.importKey) }) {
-                first, _ in first
-            }
-            let idless = Dictionary(grouping: fresh.filter { $0.id == nil }, by: Print.init)
+            // A key without an ID holds the ticker and amount, which a later export can rewrite. A new
+            // such row is the same row, refused and never saved twice, when it shares its kind, second
+            // and currency with a row only another statement holds (saved already or not), or with a
+            // saved event no statement here keys at all. Rows of one statement are different rows (two
+            // dividends paid in the same second, say), and a row in every statement that holds the
+            // other is a later addition, not a rename.
+            let incomingKeys = Set(order), freshKeys = Set(fresh.map(\.importKey))
+            let incomingByPrint = Dictionary(grouping: order.map { incoming[$0]! }.filter { $0.id == nil }, by: Print.init)
+            let savedByPrint = Dictionary(grouping: saved.filter { !incomingKeys.contains($0.importKey) && isContentKey($0) },
+                                          by: Print.init)
             var rekeyed = Set<String>()
-            for (print, rows) in idless {
-                for row in rows {
-                    if let old = savedByPrint[print] { rekeyed.insert("\(row.importKey) is \(old)") }
-                    for other in rows where files[other.importKey]!.isDisjoint(with: files[row.importKey]!)
-                        && files[other.importKey]!.min()! < files[row.importKey]!.min()! {
-                        rekeyed.insert("\(row.importKey) is \(other.importKey)")
+            for row in fresh where row.id == nil {
+                let print = Print(row), mine = files[row.importKey]!
+                for old in savedByPrint[print] ?? [] { rekeyed.insert("\(row.importKey) is \(old.importKey)") }
+                for other in incomingByPrint[print] ?? [] where other.importKey != row.importKey {
+                    let theirs = files[other.importKey]!
+                    // A pair of new rows is named once, from the later statement.
+                    guard mine.isDisjoint(with: theirs), !freshKeys.contains(other.importKey) || theirs.min()! < mine.min()! else {
+                        continue
                     }
+                    rekeyed.insert("\(row.importKey) is \(other.importKey)")
                 }
             }
             guard rekeyed.isEmpty else { throw ImportError.rekeyedRows(rekeyed.sorted()) }
@@ -291,7 +296,6 @@ extension CoreLogic {
 
             let before = Ledger(saved.map(Entry.init))
             let after = Ledger(saved.map(Entry.init) + inserted.map(Entry.init))
-            let freshKeys = Set(fresh.map(\.importKey))
             return ImportSummary(
                 counts: BrokerEventKind.allCases.compactMap { kind in
                     let all = order.filter { incoming[$0]!.kind == kind }
@@ -342,6 +346,11 @@ extension CoreLogic {
         private static func rateNeeded(_ row: Trading212CSV.Row) -> CurrencyDay? {
             let foreign = row.currency != eur ? row.currency : row.counterCurrency.flatMap { $0 == eur ? nil : $0 }
             return foreign.map { CurrencyDay(day: rateDay.string(from: row.occurredAt), currency: $0) }
+        }
+
+        // Saved from a row without an ID: t212:v1:<kind>:…#<n>. An ID never holds a '#'.
+        private static func isContentKey(_ e: BrokerEvent) -> Bool {
+            e.importKey.hasPrefix("t212:v1:\(e.kind):") && e.importKey.contains("#")
         }
 
         // The instrument key of a row: its ticker for trades, split legs and dividends. An ADR fee
@@ -398,16 +407,17 @@ extension CoreLogic {
             }
         }
 
-        // A row less its ticker and name, which a later export can rewrite.
+        // What a later export can't rewrite about a row without an ID: its ticker, name, units and
+        // amount can all change.
         private struct Print: Hashable {
-            let kind: String, occurredAt: Date, currency: String, amount: Decimal, units: Decimal?
+            let kind: String, occurredAt: Date, currency: String
 
             init(_ r: Trading212CSV.Row) {
-                (kind, occurredAt, currency, amount, units) = (r.kind.rawValue, r.occurredAt, r.currency, r.amount, r.units)
+                (kind, occurredAt, currency) = (r.kind.rawValue, r.occurredAt, r.currency)
             }
 
             init(_ e: BrokerEvent) {
-                (kind, occurredAt, currency, amount, units) = (e.kind, e.occurredAt, e.currency, e.amount, e.units)
+                (kind, occurredAt, currency) = (e.kind, e.occurredAt, e.currency)
             }
         }
 
