@@ -62,6 +62,10 @@ struct InvestmentAccountView: View {
                 if let metrics = vm.metrics[account.id] {
                     InvestmentDetailsSection(metrics: metrics)
                 }
+                if let funds, let pnl = vm.metrics[account.id]?.pnlEur,
+                   let breakdown = CoreLogic.Funds.pnlBreakdown(pnlEur: pnl, positions: funds.positions) {
+                    PnlBreakdownSection(breakdown: breakdown).id("pnl")
+                }
             }
             if let funds {
                 FundsSection(holdings: funds, onImport: nil).id("funds")
@@ -100,6 +104,29 @@ struct InvestmentAccountView: View {
         guard accountIsLive else { vm = nil; funds = nil; return }
         vm = InvestmentsModel.load(account: account, period: period, in: ctx)
         funds = FundHoldings.load(for: account, in: ctx)
+    }
+}
+
+// The account's all-time P&L as its funds' gains and the rest, adding up to the cent.
+private struct PnlBreakdownSection: View {
+    let breakdown: CoreLogic.Funds.PnlBreakdown
+
+    var body: some View {
+        Section {
+            LabeledContent("Funds, unrealised") { SignedMoney(amount: breakdown.fundsUnrealisedEur) }
+            LabeledContent("Funds, realised") { SignedMoney(amount: breakdown.fundsRealisedEur) }
+            LabeledContent("Cash, interest, fees and timing") { SignedMoney(amount: breakdown.otherEur) }
+            LabeledContent {
+                SignedMoney(amount: breakdown.totalEur).fontWeight(.semibold)
+            } label: {
+                Text("All-time P&L").fontWeight(.semibold)
+            }
+        } header: {
+            Text("Where the P&L comes from")
+        } footer: {
+            Text("Fund gains are first in, first out. The rest is what the cash at the broker earned or paid "
+                 + "in interest and fees, and any gap between the latest valuation and today’s fund prices.")
+        }
     }
 }
 

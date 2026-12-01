@@ -29,7 +29,7 @@ enum UITestHooks {
     }
 
     // Scroll a pushed screen to a section (UITEST_SCROLL=<id>) for the parts below the fold:
-    // funds on an investment account; position, trades on a fund.
+    // pnl, funds on an investment account; position, trades on a fund.
     static var scrollTo: String? {
         ProcessInfo.processInfo.environment["UITEST_SCROLL"]
     }
