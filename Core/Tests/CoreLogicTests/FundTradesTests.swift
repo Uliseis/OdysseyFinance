@@ -158,6 +158,89 @@ final class FundTradesTests: XCTestCase {
         XCTAssertEqual(Set(before.map(\.id)).subtracting(after.map(\.id)), [])
     }
 
+    func testALaterExportNeedsCashOnlyForItsNewOrders() throws {
+        let ctx = try S.makeContext()
+        let acc = try makeInvestmentAccount(ctx)
+        try T.importOrders(ordersCSV: firstExport, movementsCSV: firstCash, heldUnits: [a: 18, b: 5], into: acc, in: ctx)
+        let before = try saved(ctx).map { [$0.id.uuidString, "\($0.side)", "\($0.amountEur)"] }
+
+        // A month later, one new fund, exported with only its own debit; a and b aren't in it.
+        let summary = try T.importOrders(ordersCSV: csv("20/04/2030;\(c);300.00 EUR;30,000;Finalizada"),
+                                         movementsCSV: cash([("22/04/2030", "-299,88")]),
+                                         heldUnits: [a: 18, b: 5, c: 30], into: acc, in: ctx)
+
+        XCTAssertEqual(summary.inserted, 1)
+        XCTAssertEqual(summary.matchedToCash, 1)
+        XCTAssertEqual(try saved(ctx, key: "myinvestor:v1:2030-04-20:\(c):30:300#1").amountEur, d("299.88"))
+        XCTAssertEqual(try saved(ctx).filter { $0.isin != c }.map { [$0.id.uuidString, "\($0.side)", "\($0.amountEur)"] },
+                       before)
+        XCTAssertEqual(summary.positions.map(\.units), [18, 5, 30])
+    }
+
+    func testSavedOrdersInALaterExportKeepTheirSidesAndAmountsWithoutTheirCash() throws {
+        let ctx = try S.makeContext()
+        let acc = try makeInvestmentAccount(ctx)
+        try T.importOrders(ordersCSV: firstExport, movementsCSV: firstCash, heldUnits: [a: 18, b: 5], into: acc, in: ctx)
+
+        // From 20 Feb on: the first buy of a is left out, so a starts the window holding its 10 units.
+        let summary = try T.importOrders(ordersCSV: csv(
+            "20/04/2030;\(a);25.00 EUR;2,000;Finalizada",
+            "20/03/2030;\(a);125.00 EUR;12,000;Finalizada",
+            "20/02/2030;\(a);205.00 EUR;20,000;Finalizada"
+        ), movementsCSV: cash([("21/04/2030", "-25,10")]), heldUnits: [a: 20, b: 5], into: acc, in: ctx)
+
+        XCTAssertEqual(summary.inserted, 1)
+        XCTAssertEqual(summary.alreadyPresent, 2)
+        XCTAssertEqual(summary.amountsCorrected, 0)
+        XCTAssertEqual(try saved(ctx).map(\.side), [.buy, .buy, .buy, .sell, .buy])
+        XCTAssertEqual(try saved(ctx).map(\.amountEur), [100, 50, 205, 125, d("25.1")])
+    }
+
+    func testInsideTheMovementsDatesASavedOrderStillNeedsItsCash() throws {
+        let ctx = try S.makeContext()
+        let acc = try makeInvestmentAccount(ctx)
+        try T.importOrders(ordersCSV: firstExport, movementsCSV: firstCash, heldUnits: [a: 18, b: 5], into: acc, in: ctx)
+
+        // These movements run from 15 Jan to 22 Apr, yet hold none of the saved orders' cash.
+        let error = importError {
+            try T.importOrders(ordersCSV: csv("20/04/2030;\(c);300.00 EUR;30,000;Finalizada",
+                                              "20/03/2030;\(a);125.00 EUR;12,000;Finalizada",
+                                              "20/02/2030;\(a);205.00 EUR;20,000;Finalizada",
+                                              "15/02/2030;\(b);50.00 EUR;5,000;Finalizada",
+                                              "20/01/2030;\(a);100.00 EUR;10,000;Finalizada"),
+                               movementsCSV: cash([("22/04/2030", "-300")], other: ["15/01/2030;15/01/2030;TRANSFER MYINVESTOR;500;EUR"]),
+                               heldUnits: [a: 18, b: 5, c: 30], into: acc, in: ctx)
+        }
+
+        XCTAssertEqual(error, .unmatchedOrders([
+            "myinvestor:v1:2030-01-20:\(a):10:100#1", "myinvestor:v1:2030-02-15:\(b):5:50#1",
+            "myinvestor:v1:2030-02-20:\(a):20:205#1", "myinvestor:v1:2030-03-20:\(a):12:125#1",
+        ]))
+        XCTAssertEqual(try saved(ctx).count, 4)
+        XCTAssertFalse(ctx.hasChanges)
+    }
+
+    func testASaleInALaterExportIsMatchedWithTheGainOnItsSavedLots() throws {
+        let ctx = try S.makeContext()
+        let acc = try makeInvestmentAccount(ctx)
+        try T.importOrders(ordersCSV: csv("20/01/2030;\(a);100.00 EUR;10,000;Finalizada"),
+                           movementsCSV: cash([("21/01/2030", "-100")]), heldUnits: [a: 10], into: acc, in: ctx)
+        let sale = csv("20/05/2030;\(a);150.00 EUR;10,000;Finalizada")
+
+        // The gain is 50 on the saved lot, so at most 9.50 is withheld: 125 is short by more.
+        // Read without the saved lot, the whole 150 would look like gain and 125 would pass.
+        let error = importError {
+            try T.importOrders(ordersCSV: sale, movementsCSV: cash([("21/05/2030", "125")]),
+                               heldUnits: [:], into: acc, in: ctx)
+        }
+        XCTAssertEqual(error, .unmatchedOrders(["myinvestor:v1:2030-05-20:\(a):10:150#1"]))
+
+        try T.importOrders(ordersCSV: sale, movementsCSV: cash([("21/05/2030", "140,50")]),
+                           heldUnits: [:], into: acc, in: ctx)
+        XCTAssertEqual(try saved(ctx, key: "myinvestor:v1:2030-05-20:\(a):10:150#1").side, .sell)
+        XCTAssertEqual(try saved(ctx, key: "myinvestor:v1:2030-05-20:\(a):10:150#1").amountEur, d("140.5"))
+    }
+
     func testSameDayBuyAndSaleOfAFundReadBuyFirst() throws {
         let ctx = try S.makeContext()
         let acc = try makeInvestmentAccount(ctx)
@@ -200,7 +283,7 @@ final class FundTradesTests: XCTestCase {
         XCTAssertFalse(ctx.hasChanges)
     }
 
-    func testASideDisagreeingWithASavedTradeThrowsAndWritesNothing() throws {
+    func testSavedSidesAreKeptSoUnitsThatNoLongerAddUpAreRefused() throws {
         let ctx = try S.makeContext()
         let acc = try makeInvestmentAccount(ctx)
         let orders = ["20/02/2030;\(a);110.00 EUR;10,000;Finalizada", "20/01/2030;\(a);100.00 EUR;10,000;Finalizada"]
@@ -208,13 +291,13 @@ final class FundTradesTests: XCTestCase {
         try T.importOrders(ordersCSV: csv(orders[0], orders[1]), movementsCSV: movements,
                            heldUnits: [a: 20], into: acc, in: ctx)
 
-        // Read with nothing held, the second order becomes a sale.
+        // With nothing held, the second order would have to be a sale, but both are saved as buys.
         let error = importError {
             try T.importOrders(ordersCSV: csv("20/03/2030;\(b);50.00 EUR;5,000;Finalizada", orders[0], orders[1]),
                                movementsCSV: movements, heldUnits: [b: 5], into: acc, in: ctx)
         }
 
-        XCTAssertEqual(error, .sideConflicts(["myinvestor:v1:2030-02-20:\(a):10:110#1"]))
+        XCTAssertEqual(error, .unitsMismatch([a]))
         XCTAssertEqual(try saved(ctx).map(\.side), [.buy, .buy])
         XCTAssertEqual(try saved(ctx).map(\.isin), [a, a])
         XCTAssertFalse(ctx.hasChanges)
@@ -756,6 +839,22 @@ final class FundTradesTests: XCTestCase {
         try T.importOrders(ordersCSV: firstExport, movementsCSV: firstCash, heldUnits: [a: 18, b: 5], into: acc, in: ctx)
 
         XCTAssertEqual(try T.guessHeldUnits(ordersCSV: laterExport, for: acc, in: ctx).map(\.prefill), [nil, 5, nil])
+    }
+
+    // Every fund held needs its units, so one an export leaves out is listed and filled in too.
+    func testAFundHeldButLeftOutOfTheExportIsListedWithItsSavedUnits() throws {
+        let ctx = try S.makeContext()
+        let acc = try makeInvestmentAccount(ctx)
+        try T.importOrders(ordersCSV: firstExport, movementsCSV: firstCash, heldUnits: [a: 18, b: 5], into: acc, in: ctx)
+
+        let guesses = try T.guessHeldUnits(ordersCSV: csv("20/04/2030;\(c);300.00 EUR;30,000;Finalizada"), for: acc, in: ctx)
+
+        XCTAssertEqual(guesses, [
+            T.HeldUnitsGuess(isin: a, savedUnits: 18, newOrders: 0),
+            T.HeldUnitsGuess(isin: b, savedUnits: 5, newOrders: 0),
+            T.HeldUnitsGuess(isin: c, savedUnits: nil, newOrders: 1),
+        ])
+        XCTAssertEqual(guesses.map(\.prefill), [18, 5, nil])
     }
 
     func testAFundNeverImportedHasNoSavedUnitsAndNoPrefill() throws {

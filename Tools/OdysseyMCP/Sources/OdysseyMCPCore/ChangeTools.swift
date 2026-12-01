@@ -41,8 +41,9 @@ extension ToolCatalog {
             deletes their route mirrors; the preview says how many and with which accounts, and such an archive \
             can't be undone)
             - importFundOrders {accountId, ordersCsvPath or ordersCsv, movementsCsvPath or movementsCsv, \
-            heldUnits: {ISIN: units held today, as the broker shows them}} (MyInvestor's orders and cash-movements \
-            exports into an investment account; all or nothing, and a refusal says why. Lists the new trades, \
+            heldUnits: {ISIN: units held today for every fund held, as the broker shows them}} (MyInvestor's orders \
+            and cash-movements exports into an investment account; both need only reach back to the first order not \
+            saved yet. All or nothing, and a refusal says why. Lists the new trades, \
             corrected amounts and every fund's position after; fund_positions reads them back)
             - setBrokerCashAnchor {accountId, amountEur, at} (cash at the broker at the end of that day; later cash \
             is the anchor plus transfers, minus buys, plus sells; at is required with an amount; amountEur null clears it)

@@ -203,7 +203,8 @@ final class BridgeFundOpsTests: XCTestCase {
         }
         let before = try state()
 
-        // No credit for a's sale this time, and b's buy moved no cash: a into b, then b into c.
+        // The movements now reach to the end of March with no credit for a's sale, and b's buy
+        // moved no cash: a into b, then b into c.
         let op = BridgeOp.importFundOrders(
             accountId: s.funds.id,
             ordersCsv: orders("22/03/2030;\(c);1290.00 EUR;50,000;Finalizada",
@@ -211,7 +212,7 @@ final class BridgeFundOpsTests: XCTestCase {
                               "12/03/2030;\(b);1195.00 EUR;60,000;Finalizada",
                               "10/03/2030;\(a);1200.00 EUR;100,000;Finalizada",
                               "20/01/2030;\(a);1000.00 EUR;100,000;Finalizada"),
-            movementsCsv: cash([("21/01/2030", "-1000")]),
+            movementsCsv: cash([("21/01/2030", "-1000")]) + "\n31/03/2030;31/03/2030;TRANSFER MYINVESTOR;10;EUR",
             heldUnits: [c: 50])
         let outcome = run([op], s)
         let shown = try XCTUnwrap(outcome.ops.first)

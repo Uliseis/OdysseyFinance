@@ -119,27 +119,36 @@ extension CoreLogic {
 
         // heldUnits is today's units per fund still held; a fund missing from it is fully sold.
         public static func infer(orders: [Row], heldUnits: [String: Decimal]) -> Inference {
+            let funds = doneOrders(orders)
+            let listed = Set(funds.map(\.isin))
+            return Inference(
+                funds: funds.map { FundReading(isin: $0.isin, orders: $0.orders, reading: read($0.orders, target: heldUnits[$0.isin] ?? 0)) },
+                heldWithoutOrders: heldUnits.filter { !listed.contains($0.key) && $0.value > 0 })
+        }
+
+        // Each fund's done orders, oldest first, sorted by ISIN.
+        public static func doneOrders(_ orders: [Row]) -> [(isin: String, orders: [Row])] {
             var byISIN: [String: [Row]] = [:]
             // The export is newest first, so reversing it puts same-day orders in the order placed.
             for row in orders.reversed() where row.status == .done && row.units != nil {
                 byISIN[row.isin, default: []].append(row)
             }
-            let funds = byISIN.keys.sorted().map { isin in
-                let chronological = byISIN[isin]!.enumerated()
+            return byISIN.keys.sorted().map { isin in
+                (isin, byISIN[isin]!.enumerated()
                     .sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }
-                    .map(\.element)
-                // Grouping keeps each day's rows in order, so the days flatten back to chronological.
-                let days = Dictionary(grouping: chronological, by: \.date)
-                    .sorted { $0.key < $1.key }
-                    .map { $0.value.map { $0.units! } }
-                return FundReading(
-                    isin: isin,
-                    orders: chronological,
-                    reading: readSides(days, target: heldUnits[isin] ?? 0))
+                    .map(\.element))
             }
-            return Inference(
-                funds: funds,
-                heldWithoutOrders: heldUnits.filter { byISIN[$0.key] == nil && $0.value > 0 })
+        }
+
+        // One fund's done orders, oldest first, read as buys and sells ending at target. start is
+        // the units held before the first of them; fixed holds the side already known for an
+        // order, by position.
+        public static func read(_ orders: [Row], target: Decimal, start: Decimal = 0, fixed: [Funds.Side?] = []) -> Reading {
+            // Grouping keeps each day's rows in order, so the days flatten back to chronological.
+            let days = Dictionary(grouping: orders, by: \.date)
+                .sorted { $0.key < $1.key }
+                .map { $0.value.map { $0.units! } }
+            return readSides(days, target: target, start: start, fixed: fixed)
         }
 
         // Units are rounded to 3 places in the export, so the slack grows with the number of
@@ -152,8 +161,9 @@ extension CoreLogic {
         // same order. Every buy/sell assignment where the first day buys something, no day
         // closes below zero units and the last balance lands on the target. The export doesn't
         // say in what order a day's orders ran, so only the day's close counts, as if its buys
-        // came first. Two fits are as good as many.
-        static func readSides(_ days: [[Decimal]], target: Decimal) -> Reading {
+        // came first. Two fits are as good as many. Holding units at the start, the first day
+        // needn't buy.
+        static func readSides(_ days: [[Decimal]], target: Decimal, start: Decimal = 0, fixed: [Funds.Side?] = []) -> Reading {
             let units = days.flatMap { $0 }
             let tol = tolerance(orders: units.count)
             var remaining = [Decimal](repeating: 0, count: units.count + 1)
@@ -187,7 +197,7 @@ extension CoreLogic {
                 let state = State(index: i, balance: balance, bought: bought)
                 if deadEnds.contains(state) { return }
                 let found = solutions.count
-                for side in [Funds.Side.buy, .sell] {
+                for side in [Funds.Side.buy, .sell] where i >= fixed.count || (fixed[i] ?? side) == side {
                     sides.append(side)
                     walk(i + 1, side == .buy ? balance + units[i] : balance - units[i], bought || side == .buy)
                     sides.removeLast()
@@ -195,7 +205,7 @@ extension CoreLogic {
                 }
                 if solutions.count == found { deadEnds.insert(state) }
             }
-            walk(0, 0, false)
+            walk(0, start, start > tol)
 
             switch solutions.count {
             case 0: return .noReading

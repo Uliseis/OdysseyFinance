@@ -627,13 +627,11 @@ public enum BridgeExecutor {
             case .archived:
                 return "\(account) is archived"
             case .heldWithoutOrders(let isins):
-                return "the orders export is incomplete: \(list(isins)) held today with no done order in it"
+                return "the orders export is incomplete: \(list(isins)) held today with no done order in it and none saved"
             case .unreadableFunds(let noReading, let ambiguous):
                 let why = (noReading.isEmpty ? [] : ["no reading of the orders as buys and sells ends at the units held for \(list(noReading))"])
                     + (ambiguous.isEmpty ? [] : ["more than one reading fits for \(list(ambiguous))"])
-                return why.joined(separator: "; ") + ". Check heldUnits and that the export reaches back to the first order"
-            case .sideConflicts(let keys):
-                return "orders already saved with the other side: \(list(keys))"
+                return why.joined(separator: "; ") + ". Check heldUnits, and that the export reaches back to a fund's first order if none is saved"
             case .unitsMismatch(let isins):
                 return "saved and new trades don't add up to the units held for \(list(isins)): check heldUnits, "
                     + "or an order saved before under a restated amount"
