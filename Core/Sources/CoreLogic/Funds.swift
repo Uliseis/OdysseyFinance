@@ -196,32 +196,81 @@ extension CoreLogic {
             var gains: [Int: Decimal] = [:]
             for i in chronological(trades) {
                 let trade = trades[i]
-                var held = lots[trade.isin] ?? []
-                switch trade.side {
-                case .buy:
-                    held.append((trade.units, trade.amountEur))
-                case .sell:
-                    let costBefore = held.reduce(0) { $0 + $1.cost }
-                    var toSell = trade.units
-                    var soldCost: Decimal = 0
-                    while toSell > 0, let lot = held.first {
-                        let take = min(toSell, lot.units)
-                        // In cents, so the lot left behind stays in cents too: an unrounded
-                        // share carries a 38-digit tail into every later cost and gain.
-                        let cost = take == lot.units ? lot.cost : cents(lot.cost * take / lot.units)
-                        soldCost += cost
-                        toSell -= take
-                        if take == lot.units { held.removeFirst() } else { held[0] = (lot.units - take, lot.cost - cost) }
-                    }
-                    if held.reduce(0, { $0 + $1.units }) <= unitsDust {
-                        held = []
-                        soldCost = costBefore
-                    }
-                    gains[i] = trade.amountEur - soldCost
-                }
-                lots[trade.isin] = held
+                gains[i] = apply(trade, to: &lots[trade.isin, default: []])
             }
             return (lots, gains)
+        }
+
+        // Takes one trade into its fund's lots; a sale returns what it realised.
+        private static func apply(_ trade: Trade, to held: inout [Lot]) -> Decimal? {
+            switch trade.side {
+            case .buy:
+                held.append((trade.units, trade.amountEur))
+                return nil
+            case .sell:
+                let costBefore = held.reduce(0) { $0 + $1.cost }
+                var toSell = trade.units
+                var soldCost: Decimal = 0
+                while toSell > 0, let lot = held.first {
+                    let take = min(toSell, lot.units)
+                    // In cents, so the lot left behind stays in cents too: an unrounded
+                    // share carries a 38-digit tail into every later cost and gain.
+                    let cost = take == lot.units ? lot.cost : cents(lot.cost * take / lot.units)
+                    soldCost += cost
+                    toSell -= take
+                    if take == lot.units { held.removeFirst() } else { held[0] = (lot.units - take, lot.cost - cost) }
+                }
+                if held.reduce(0, { $0 + $1.units }) <= unitsDust {
+                    held = []
+                    soldCost = costBefore
+                }
+                return trade.amountEur - soldCost
+            }
+        }
+
+        // MARK: - Fund series
+
+        public struct FundDay: Equatable, Sendable {
+            public let date: Date
+            // At the end of the day.
+            public let units: Decimal
+            // FIFO cost of those units.
+            public let costEur: Decimal
+            // nil without a price from that day or the week before.
+            public let valueEur: Decimal?
+        }
+
+        // One fund's units, cost and value on every price or trade day from the later of its first
+        // trade and its first price through `end`, leaving out days it held nothing.
+        public static func series(isin: String, trades: [Trade], prices: [PricePoint], through end: Date) -> [FundDay] {
+            let own = trades.filter { $0.isin == isin }
+            let byDate = chronological(own).map { own[$0] }
+            let points = prices.map { PricePoint(date: dayStart($0.date), priceEur: $0.priceEur) }.sorted { $0.date < $1.date }
+            guard let firstTrade = byDate.first, let firstPrice = points.first else { return [] }
+            let first = max(dayStart(firstTrade.date), firstPrice.date), last = dayStart(end)
+            let days = Set(points.map(\.date) + byDate.map { dayStart($0.date) }).filter { $0 >= first && $0 <= last }.sorted()
+
+            var held: [Lot] = []
+            var nextTrade = 0, nextPrice = 0
+            var latest: PricePoint?
+            var series: [FundDay] = []
+            for day in days {
+                while nextTrade < byDate.count, dayStart(byDate[nextTrade].date) <= day {
+                    _ = apply(byDate[nextTrade], to: &held)
+                    nextTrade += 1
+                }
+                while nextPrice < points.count, points[nextPrice].date <= day {
+                    latest = points[nextPrice]
+                    nextPrice += 1
+                }
+                let units = held.reduce(0) { $0 + $1.units }
+                guard units > unitsDust else { continue }
+                let oldest = utc.date(byAdding: .day, value: -priceMaxAgeDays, to: day)!
+                let price = latest.flatMap { $0.date >= oldest ? $0.priceEur : nil }
+                series.append(FundDay(
+                    date: day, units: units, costEur: held.reduce(0) { $0 + $1.cost }, valueEur: price.map { units * $0 }))
+            }
+            return series
         }
 
         // MARK: - Cash
