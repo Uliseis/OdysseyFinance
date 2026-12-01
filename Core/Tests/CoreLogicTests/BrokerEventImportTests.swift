@@ -135,6 +135,8 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertTrue(s.splitMismatches.isEmpty)
         XCTAssertTrue(s.isinsByTicker.isEmpty)
         XCTAssertEqual(s.netPaidInEur, 950)
+        XCTAssertEqual(s.unkeyedFees, 0)
+        XCTAssertEqual(s.unkeyedFeeNames, [])
         XCTAssertEqual(s.ratesUsed.map(\.day), ["2030-01-04", "2030-01-05", "2030-02-11"])
     }
 
@@ -182,7 +184,7 @@ final class BrokerEventImportTests: XCTestCase {
         // ZZB is the only instrument named Example B Holdings until ZZC takes the name too.
         try B.importStatements(csvs: [S.csv(S.newer, [S.buyUsd, fee("1", ticker: "Example B Holdings")])],
                                ecbRates: rates, into: account, in: ctx, now: now)
-        try B.importStatements(
+        let s = try B.importStatements(
             csvs: [S.csv(S.newer, [fee("2", ticker: "ZZB", isin: S.isinB), fee("3", ticker: "Other name", isin: S.isinB),
                                    fee("4", ticker: "Example B Holdings"), renamed, fee("5", ticker: "Example B Holdings"),
                                    fee("6", ticker: "Unknown Co")])],
@@ -190,6 +192,9 @@ final class BrokerEventImportTests: XCTestCase {
         let keys = try events(ctx).filter { $0.kind == "fee" }.map { $0.instrumentKey ?? "nil" }
         XCTAssertEqual(keys, ["ZZB", "ZZB", "ZZB", "Example B Holdings", "Example B Holdings", "Unknown Co"],
                        "a name two instruments share, or none has, keys the fee by the name as printed")
+        // Those can't be told apart from the instruments' own fees, so the summary names them.
+        XCTAssertEqual(s.unkeyedFees, 3)
+        XCTAssertEqual(s.unkeyedFeeNames, ["Example B Holdings", "Unknown Co"])
     }
 
     // MARK: - Idempotency

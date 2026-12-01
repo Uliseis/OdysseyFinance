@@ -783,6 +783,8 @@ public enum BridgeExecutor {
             s.splitMismatches.isEmpty ? "every split closes the units held"
                 : "a split doesn't close the units held, or lacks a leg, for \(s.splitMismatches.joined(separator: ", "))",
             isins.isEmpty ? "no ticker with more than one ISIN" : "tickers with more than one ISIN: \(isins.joined(separator: "; "))",
+            s.unkeyedFees == 0 ? "every fee keyed to a known instrument"
+                : "fees keyed to no known instrument: \(s.unkeyedFees) (\(s.unkeyedFeeNames.joined(separator: ", ")))",
             "statement net paid in \(toCents(s.netPaidInEur)) EUR; the app's cost basis \(basis)",
             rates,
         ]
