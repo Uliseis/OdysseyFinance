@@ -75,10 +75,10 @@ actor FakeTrading212: Trading212Source {
 
     static func fill(
         _ id: String, _ when: String, side: String = "BUY", type: String? = "TRADE", ticker: String = "ZZA_US_EQ",
-        isin: String? = isinA, units: String, net: String, wallet: String = "EUR"
+        isin: String? = isinA, units: String, net: String, wallet: String = "EUR", order: String? = nil
     ) -> Trading212Fill {
         Trading212Fill(
-            id: id, orderId: "9\(id)", filledAt: at(when), type: type, side: side,
+            id: id, orderId: order ?? "9\(id)", filledAt: at(when), type: type, side: side,
             instrument: Trading212Instrument(ticker: ticker, isin: isin, name: "Example \(ticker)", currency: "USD"),
             quantity: d(units), price: nil, walletCurrency: wallet, netValue: d(net))
     }

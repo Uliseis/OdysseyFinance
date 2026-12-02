@@ -230,16 +230,17 @@ final class Trading212SyncTests: XCTestCase {
         XCTAssertTrue(try apiEvents(ctx).isEmpty)
     }
 
-    // A row claimed through its ID leaves the fingerprint pool: another fill with the row's fingerprint matches
-    // nothing, so the endpoint is refused rather than that trade never being saved.
+    // Every match by ID comes before any by fingerprint, and a row claimed through its ID leaves the fingerprint
+    // pool. The fill with the row's fingerprint comes first, yet the row is the filled limit order its ID names (after
+    // the statements, so it would otherwise be saved a second time); the other fill matches nothing, and the
+    // endpoint is refused rather than that trade never being saved.
     func test_aStatementRowClaimedByItsID_isntAlsoClaimedByAnotherFillsFingerprint() async throws {
         let fake = FakeTrading212(orders: ["": F.page([
-            F.fill("8000000025", "2030-01-28T16:00:00Z", side: "SELL", units: "1", net: "45.00"),
-            F.fill("8000000023", "2030-01-18T10:00:01Z", units: "1", net: "-40.00"),
-            F.fill("8000000024", "2030-01-18T10:00:00Z", units: "1", net: "-40.00"),
+            F.fill("8000000024", "2030-01-20T12:00:00Z", units: "1", net: "-40.00"),
+            F.fill("8000000023", "2030-01-22T09:00:00Z", units: "1", net: "-40.00"),
         ])])
         let (ctx, account) = try setUp(fake)
-        try addStatementTrade(ctx, account, .buy, "2030-01-18T10:00:00Z", units: "1", amount: "-40.00", id: "EOF8000000023")
+        try addStatementTrade(ctx, account, .buy, "2030-01-20T12:00:00Z", units: "1", amount: "-40.00", id: "EOF8000000023")
         var cache = CoreLogic.Trading212Cache()
         let outcome = await run(fake, account, ctx, cache: &cache)
 
@@ -247,6 +248,28 @@ final class Trading212SyncTests: XCTestCase {
         XCTAssertEqual(orders.refused, "1 buy at or before the statements' last row (21 Jan) match no row saved from them")
         XCTAssertEqual(orders.alreadySaved, 1)
         XCTAssertTrue(try apiEvents(ctx).isEmpty)
+    }
+
+    // An order filled in parts: each fill is the row its own id names (both timed when the order was placed), and a
+    // later part after the statements is saved. The order's id is never a statement's ID.
+    func test_eachFillOfAnOrderFilledInParts_isTheRowItsOwnIDNames() async throws {
+        let fake = FakeTrading212(orders: ["": F.page([
+            F.fill("8000000073", "2030-01-22T09:00:00Z", units: "0.5", net: "-20.00", order: "8100000070"),
+            F.fill("8000000072", "2030-01-18T10:02:30Z", units: "2", net: "-80.00", order: "8100000070"),
+            F.fill("8000000071", "2030-01-18T10:02:00Z", units: "1", net: "-40.00", order: "8100000070"),
+        ])])
+        let (ctx, account) = try setUp(fake)
+        try addStatementTrade(ctx, account, .buy, "2030-01-18T10:00:00Z", units: "1", amount: "-40.00", id: "EOF8000000071")
+        try addStatementTrade(ctx, account, .buy, "2030-01-18T10:00:00Z", units: "2", amount: "-80.00", id: "EOF8000000072")
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertNil(outcome.endpoint(.orders)?.refused)
+        XCTAssertEqual(outcome.endpoint(.orders)?.alreadySaved, 2)
+        XCTAssertEqual(try apiEvents(ctx).map(\.importKey), ["t212:v1:fill:8000000073"])
+        guard case .event(let c) = Sync.map(F.fill("8000000071", "2030-01-18T10:02:00Z", units: "1", net: "-40.00",
+                                                   order: "8100000070")) else { return XCTFail("a trade") }
+        XCTAssertEqual(c.statementKey, "t212:v1:EOF8000000071", "the fill's id only, never the order's")
     }
 
     func test_anOverlapItemThatMatchesNothing_savesNothingFromItsEndpoint_andNamesTheKinds() async throws {

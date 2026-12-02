@@ -49,7 +49,8 @@ final class Trading212VerificationTests: XCTestCase {
                     F.fill("8000000004", "2030-02-01T06:00:00Z", side: "SELL", type: "STOCK_SPLIT", units: "4.5", net: "0"),
                 ], next: "/p2"),
                 "/p2": F.page([
-                    F.fill("8000000003", "2030-01-05T10:00:01Z", units: "1", net: "-41.00"),              // a second off
+                    // A second off, and its order's id read as a statement ID names its row: the sync never uses it.
+                    F.fill("8000000003", "2030-01-05T10:00:01Z", units: "1", net: "-41.00", order: "0000000778"),
                     F.fill("8000000002", "2030-01-04T10:00:00Z", units: "1", net: "-40.00"),              // by fingerprint
                     F.fill("8000000001", "2030-01-03T14:30:15Z", units: "2.5", net: "-100.00"),           // EOF<fill id>
                     F.fill("8000000000", "2030-01-02T10:00:00Z", type: "SPIN_OFF", units: "1", net: "0"),   // refused
@@ -73,6 +74,7 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertEqual(orders.refused, 2)
         XCTAssertEqual(orders.matchedByKey, 0)
         XCTAssertEqual(orders.matchedByStatementKeyForm, ["EOF<fill id>": 1])
+        XCTAssertEqual(orders.orderIdFormRows, 1)
         XCTAssertEqual(orders.matchedByFingerprint, 3, "the 4 January buy and both split legs")
         XCTAssertEqual(orders.unmatched, ["buy": 1])
         XCTAssertEqual(orders.nearMisses, ["buy": 1])
