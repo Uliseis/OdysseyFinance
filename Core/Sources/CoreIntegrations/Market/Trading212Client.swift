@@ -42,6 +42,11 @@ public struct Trading212Error: Error, Equatable {
     }
 }
 
+// An answer that pointed to more pages than were read: a total from it would be short.
+public struct Trading212IncompleteAnswer: Error, Equatable {
+    public let endpoint: Trading212Endpoint
+}
+
 public struct Trading212Credentials: Equatable, Sendable {
     public let key: String
     public let secret: String
@@ -149,6 +154,9 @@ public struct Trading212Client: Trading212Source, Sendable {
 
     // The most a history page holds.
     static let pageLimit = 50
+    // Positions come as one list; an answer paged anyway is followed within their 1 request a second.
+    var positionsPagePause: Duration = .milliseconds(1100)
+    var positionsMaxPages = 10
 
     public init(
         credentials: Trading212Credentials,
@@ -177,7 +185,16 @@ public struct Trading212Client: Trading212Source, Sendable {
     }
 
     public func positions() async throws -> [Trading212Position] {
-        try Self.decodePositions(try await get(.positions, url: baseURL.appendingPathComponent(Trading212Endpoint.positions.path)))
+        var url = baseURL.appendingPathComponent(Trading212Endpoint.positions.path)
+        var positions: [Trading212Position] = []
+        for page in 0..<positionsMaxPages {
+            if page > 0 { try await Task.sleep(for: positionsPagePause) }
+            let answer = try Self.decodePositionsPage(try await get(.positions, url: url))
+            positions += answer.items
+            guard let next = answer.nextPagePath else { return positions }
+            url = try resolve(next)
+        }
+        throw Trading212IncompleteAnswer(endpoint: .positions)
     }
 
     public func orders(nextPagePath: String?) async throws -> Trading212Page<Trading212Fill> {
@@ -209,6 +226,10 @@ public struct Trading212Client: Trading212Source, Sendable {
             comps.queryItems = [URLQueryItem(name: "limit", value: "\(Self.pageLimit)")]
             return comps.url!
         }
+        return try resolve(nextPagePath)
+    }
+
+    private func resolve(_ nextPagePath: String) throws -> URL {
         let url = nextPagePath.hasPrefix("/") || nextPagePath.contains("://")
             ? URL(string: nextPagePath, relativeTo: baseURL)?.absoluteURL
             : URL(string: baseURL.absoluteString + "/" + nextPagePath)
@@ -236,19 +257,25 @@ public struct Trading212Client: Trading212Source, Sendable {
         )
     }
 
-    // A list, or an object holding one as items.
+    // One page's positions; positions() reads every page.
     public static func decodePositions(_ data: Data) throws -> [Trading212Position] {
+        try decodePositionsPage(data).items
+    }
+
+    // A list, or an object holding one as items, maybe with the path to more.
+    public static func decodePositionsPage(_ data: Data) throws -> Trading212Page<Trading212Position> {
         let isList = data.first { !$0.isWhitespaceByte } == UInt8(ascii: "[")
-        let raw = isList
-            ? try T212JSON.decode([RawPosition].self, from: data)
-            : try T212JSON.decode(RawPage<RawPosition>.self, from: data).items
-        return try raw.map { p in
+        let page = isList
+            ? RawPage(items: try T212JSON.decode([RawPosition].self, from: data), nextPagePath: nil)
+            : try T212JSON.decode(RawPage<RawPosition>.self, from: data)
+        let items = try page.items.map { p in
             Trading212Position(
                 instrument: try p.instrument.instrument(), quantity: p.quantity.value,
                 averagePricePaid: p.averagePricePaid?.value, currentPrice: p.currentPrice?.value,
                 walletCurrency: p.walletImpact.currency, currentValue: p.walletImpact.currentValue.value,
                 totalCost: p.walletImpact.totalCost?.value)
         }
+        return Trading212Page(items: items, nextPagePath: page.nextPagePath)
     }
 
     public static func decodeOrders(_ data: Data) throws -> Trading212Page<Trading212Fill> {

@@ -273,6 +273,40 @@ final class InvestmentRefreshTests: XCTestCase {
         XCTAssertEqual(store.stored?.missingScopes, [])
     }
 
+    // A positions answer that falls short of the summary by more than a euro would lower the value
+    // silently: the summary's total is recorded instead, and the gap named.
+    @MainActor
+    func testAGapOverAEuroBetweenPositionsAndSummary_recordsTheSummarysTotal() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: false)
+        let fake = FakeTrading212(summary: .success(F.summary(total: "205.37", cash: "5.00")),
+                                  positions: .success([F.position("ZZA_US_EQ", isin: F.isinA, quantity: "1", value: "100.004")]))
+        let store = MemoryTrading212Cache()
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        XCTAssertEqual(outcome.notices, [
+            "Trading 212's positions and cash come to 105 EUR, 100.37 EUR short of its summary's 205.37 EUR; "
+                + "the value is the summary's.",
+        ])
+        let v = try XCTUnwrap(CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last)
+        XCTAssertEqual(v.marketValueEur, F.d("205.37"))
+        XCTAssertEqual(store.stored?.readings.count, 1, "the reading is still kept")
+    }
+
+    @MainActor
+    func testAPositionsAnswerWithMorePagesThanRead_recordsTheSummarysTotal() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: false)
+        let fake = FakeTrading212(summary: .success(F.summary(total: "105.034", cash: "5.00")),
+                                  positions: .failure(Trading212IncompleteAnswer(endpoint: .positions)))
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
+                                  now: t212Now)
+        XCTAssertEqual(outcome.notices, ["Trading 212's positions came in more pages than were read; the value is the summary's total."])
+        let v = try XCTUnwrap(CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last)
+        XCTAssertEqual(v.marketValueEur, F.d("105.03"))
+    }
+
     // Off until turned on in Settings, so the verify tool's check comes before anything is saved.
     @MainActor
     func testTheHistoryIsFollowedOnlyOnceTurnedOn() async throws {

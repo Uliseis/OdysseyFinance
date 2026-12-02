@@ -1143,7 +1143,7 @@ extension CoreLogic {
         }
 
         // No currency formatter in Core; the message only needs to be readable.
-        private static func plain(_ value: Decimal) -> String {
+        static func plain(_ value: Decimal) -> String {
             var rounded = Decimal()
             var input = value
             NSDecimalRound(&rounded, &input, 2, .plain)
