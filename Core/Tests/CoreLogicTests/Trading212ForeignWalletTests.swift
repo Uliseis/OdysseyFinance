@@ -139,6 +139,7 @@ final class Trading212ForeignWalletTests: XCTestCase {
         XCTAssertEqual(transactions.inserted, 1)
         XCTAssertEqual(transactions.waiting, 2)
         XCTAssertEqual(transactions.waitingFor, "the ECB's USD rate of 15 Feb")
+        XCTAssertFalse(transactions.waitingIsUnusual, "waiting for the day's publication is routine")
         XCTAssertEqual(try apiEvents(ctx).map(\.importKey), ["t212:v1:tx-a"])
 
         // Published now, but asked again only an hour after the last fetch.
@@ -172,6 +173,7 @@ final class Trading212ForeignWalletTests: XCTestCase {
         var cache = CoreLogic.Trading212Cache()
         let friday = await run(fake, ecb, account, ctx, cache: &cache, at: F.at("2030-01-26T12:00:00Z"))
         XCTAssertEqual(friday.endpoint(.transactions)?.waitingFor, "the ECB's USD rate of 26 Jan")
+        XCTAssertEqual(friday.endpoint(.transactions)?.waitingIsUnusual, false)
         XCTAssertTrue(try apiEvents(ctx).isEmpty)
 
         await ecb.set(ninetyDays: published(through: "2030-01-28"))
@@ -180,6 +182,38 @@ final class Trading212ForeignWalletTests: XCTestCase {
         let saved = try event(ctx, "t212:v1:int-u3")
         XCTAssertEqual(saved.fxRateUsed, F.d("1.0856"), "Friday's")
         XCTAssertEqual(saved.amountEur, F.d("0.34"))
+    }
+
+    // Kept rates that predate the item and a fetch that fails: the item waits for the fetch, which is named, never for a
+    // publication that may be out already.
+    func test_aFailedFetch_isWhatTheItemWaitsFor_evenWithOlderRatesKept() async throws {
+        let (ctx, account) = try setUp()
+        let fake = FakeTrading212(transactions: ["": F.page([
+            F.transaction("int-u2", "2030-02-15T03:00:00Z", type: "INTEREST_ON_FREE_CASH", amount: "0.37", currency: "USD"),
+        ])])
+        var cache = CoreLogic.Trading212Cache()
+        cache.ecbRates = CoreLogic.ECBRates(parsed: FX.parseEcbXml(published(through: "2030-02-14")), keeping: ["USD"],
+                                            fetchedAt: F.at("2030-02-15T09:00:00Z"))
+        let outcome = await run(fake, FakeECB(), account, ctx, cache: &cache, at: F.at("2030-02-15T17:00:00Z"))
+
+        let transactions = try XCTUnwrap(outcome.endpoint(.transactions))
+        XCTAssertEqual(transactions.waiting, 1)
+        XCTAssertEqual(transactions.waitingFor?.hasPrefix("the ECB's rates, which couldn't be fetched ("), true)
+        XCTAssertTrue(transactions.waitingIsUnusual)
+    }
+
+    // Longer than the ECB ever goes without publishing (Easter's Friday to Tuesday), a wait is worth naming.
+    func test_aWaitLongerThanTheECBsLongestGap_isUnusual() async throws {
+        let (ctx, account) = try setUp()
+        let fake = FakeTrading212(transactions: ["": F.page([
+            F.transaction("int-u4", "2030-02-11T03:00:00Z", type: "INTEREST_ON_FREE_CASH", amount: "0.37", currency: "USD"),
+        ])])
+        var cache = CoreLogic.Trading212Cache()
+        let ecb = FakeECB(ninetyDays: FakeECB.usd(["2030-02-07": "1.0890", "2030-02-08": "1.0895"]))
+        let outcome = await run(fake, ecb, account, ctx, cache: &cache, at: F.at("2030-02-16T09:00:00Z"))
+
+        XCTAssertEqual(outcome.endpoint(.transactions)?.waitingFor, "the ECB's USD rate of 11 Feb")
+        XCTAssertEqual(outcome.endpoint(.transactions)?.waitingIsUnusual, true)
     }
 
     func test_aCurrencyTheECBDoesntPublish_refusesItsEndpoint() async throws {
@@ -210,6 +244,7 @@ final class Trading212ForeignWalletTests: XCTestCase {
         XCTAssertEqual(orders.inserted, 1)
         XCTAssertEqual(orders.waiting, 1)
         XCTAssertEqual(orders.waitingFor?.hasPrefix("the ECB's rates, which couldn't be fetched"), true)
+        XCTAssertTrue(orders.waitingIsUnusual)
         XCTAssertEqual(try apiEvents(ctx).map(\.importKey), ["t212:v1:fill:8000000029"])
     }
 

@@ -88,49 +88,116 @@ extension CoreLogic {
 
         static let refetchAfter: TimeInterval = 3600
 
+        // The ECB publishes around 16:00 CET on weekdays, 14:00 or 15:00 UTC: counting a weekday's rates from 16:00 UTC
+        // is a margin on both. TARGET holidays aren't known here; on one, a fetch finds nothing new and the next waits an
+        // hour.
+        static let publicationHourUTC = 16
+        // Kept however little is needed: the reach of the 90-day file and a week to spare.
+        static let keptDays = 97
+
+        // The latest day the ECB can have published by `instant`: that weekday from its publication time, else the
+        // weekday before.
+        static func latestPublicationDay(at instant: Date) -> Date {
+            var day = Funds.dayStart(instant)
+            if !isWeekday(day) || instant.timeIntervalSince(day) < Double(publicationHourUTC) * 3600 {
+                repeat { day = day.addingTimeInterval(-86_400) } while !isWeekday(day)
+            }
+            return day
+        }
+
+        private static func isWeekday(_ day: Date) -> Bool {
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = TimeZone(identifier: "UTC")!
+            return !(utc.isDateInWeekend(day))
+        }
+
         // Fetches the ECB's rates when the kept ones can't value every need: the last 90 days, then the whole
-        // history when those don't reach back far enough, kept from a week before the oldest day needed. A day
-        // the ECB hasn't published yet, or a currency it didn't, is asked about again at most once an hour.
-        // Gives the rates to use and, when a fetch failed, why it couldn't be fetched.
+        // history when those don't reach back far enough. A day the ECB hasn't published yet, or a currency it
+        // didn't, is asked about again at most once an hour, and only once a newer publication can be out. Each fetch
+        // is merged into the kept rates. Gives the rates to use and, when a fetch failed, why it couldn't be fetched.
         static func ensure(
             _ needs: Set<BrokerEvents.CurrencyDay>, kept: ECBRates?, source: any ECBRateSource, now: Date
         ) async -> (rates: ECBRates?, problem: String?) {
             func lookups(_ rates: ECBRates?) -> [Lookup] { needs.map { rates?.lookup($0) ?? .notCovered } }
             let before = lookups(kept)
-            let stale = kept.map { now.timeIntervalSince($0.fetchedAt) >= refetchAfter } ?? true
-            guard before.contains(.notCovered) || (stale && before.contains { $0 == .notYet || $0 == .unpublished }) else {
-                return (kept, nil)
-            }
+            let waiting = before.contains { $0 == .notYet || $0 == .unpublished }
+            guard before.contains(.notCovered) || (waiting && worthAsking(kept, newestPossible: latestPublicationDay(at: now), now: now))
+            else { return (kept, nil) }
             let currencies = Set(needs.map(\.currency)).union(kept.map { Array($0.rates.keys) } ?? [])
+            guard let oldest = needs.compactMap({ FX.isoDayToDate($0.day) }).min() else { return (kept, nil) }
+            let cut = oldest.addingTimeInterval(-Double(BrokerEvents.maxRateAgeDays) * 86_400)
             do {
-                let recent = try await fetch(.ninetyDays, keeping: currencies, from: nil, source: source, now: now)
-                guard lookups(recent).contains(.notCovered), let oldest = needs.compactMap({ FX.isoDayToDate($0.day) }).min()
-                else { return (recent, nil) }
-                let cut = oldest.addingTimeInterval(-Double(BrokerEvents.maxRateAgeDays) * 86_400)
-                return (try await fetch(.all, keeping: currencies, from: cut, source: source, now: now), nil)
-            } catch {
-                let why = switch error {
-                case is NoRates: "its answer held no rates"
-                case let error as ECBError: "the ECB answered \(error.status)"
-                case let error as URLError: error.localizedDescription
-                default: "\(error)"
+                var rates = merged(kept, try await fetch(.ninetyDays, keeping: currencies, from: nil, source: source, now: now),
+                                   keepFrom: cut)
+                if lookups(rates).contains(.notCovered) {
+                    rates = merged(rates, try await fetch(.all, keeping: currencies, from: cut, source: source, now: now),
+                                   keepFrom: cut)
                 }
-                return (kept, why)
+                return (rates, nil)
+            } catch {
+                return (kept, problem(error))
             }
         }
 
-        // The latest rate of each currency a wallet holds cash in, from the week up to `day`, as an account's page
-        // values that cash (D22): the last 90 days are fetched when the kept rates lack one, at most once an hour.
-        // A fetch that fails keeps the kept rates.
+        // The latest rate of each currency a wallet holds cash in, from the week up to the reading (D22), as an
+        // account's page and its reading value that cash or position: the last 90 days are fetched when the kept
+        // rates lack one, or when a rate newer than the kept ones can be out for the reading's day, at most once an
+        // hour. A fetch that fails keeps the kept rates and says why.
         static func ensureLatest(
-            _ currencies: Set<String>, on day: Date, kept: ECBRates?, source: any ECBRateSource, now: Date
-        ) async -> ECBRates? {
-            let found = Trading212Reconciliation.walletRates(kept?.all ?? [], for: currencies, on: day)
-            guard found.count < currencies.count, kept.map({ now.timeIntervalSince($0.fetchedAt) >= refetchAfter }) ?? true else {
-                return kept
+            _ currencies: Set<String>, on reading: Date, kept: ECBRates?, source: any ECBRateSource, now: Date
+        ) async -> (rates: ECBRates?, problem: String?) {
+            var latestForReading = Funds.dayStart(reading)
+            while !isWeekday(latestForReading) { latestForReading = latestForReading.addingTimeInterval(-86_400) }
+            let newestPossible = min(latestPublicationDay(at: now), latestForReading)
+            if let kept, !currencies.contains(where: { kept.rates[$0] == nil && kept.published.contains($0) }) {
+                let found = Trading212Reconciliation.walletRates(kept.all, for: currencies, on: reading)
+                guard found.count < currencies.count || kept.newest < newestPossible,
+                      worthAsking(kept, newestPossible: newestPossible, now: now) else { return (kept, nil) }
             }
             let keeping = currencies.union(kept.map { Array($0.rates.keys) } ?? [])
-            return (try? await fetch(.ninetyDays, keeping: keeping, from: nil, source: source, now: now)) ?? kept
+            do {
+                let fetched = try await fetch(.ninetyDays, keeping: keeping, from: nil, source: source, now: now)
+                return (merged(kept, fetched, keepFrom: fetched.newest.addingTimeInterval(-Double(maxRateAgeDays) * 86_400)), nil)
+            } catch {
+                return (kept, problem(error))
+            }
+        }
+
+        private static let maxRateAgeDays = BrokerEvents.maxRateAgeDays
+
+        // Asked at most once an hour, and only when the ECB can have published since the kept rates' newest day.
+        private static func worthAsking(_ kept: ECBRates?, newestPossible: Date, now: Date) -> Bool {
+            guard let kept else { return true }
+            return now.timeIntervalSince(kept.fetchedAt) >= refetchAfter && kept.newest < newestPossible
+        }
+
+        // The kept rates and a fetch together when they meet with no day between them, the fetch's days winning, else
+        // the fetch alone; kept from `keepFrom`, and at least over the last keptDays. A currency new to the fetch is
+        // covered only from its start.
+        static func merged(_ kept: ECBRates?, _ fetched: ECBRates, keepFrom: Date) -> ECBRates {
+            var out = fetched
+            if let kept, fetched.from <= kept.newest.addingTimeInterval(86_400), kept.from <= fetched.newest.addingTimeInterval(86_400) {
+                for (currency, points) in kept.rates {
+                    out.rates[currency] = points.filter { $0.day < fetched.from } + (fetched.rates[currency] ?? [])
+                        + points.filter { $0.day > fetched.newest }
+                }
+                let newCurrency = !Set(fetched.rates.keys).isSubset(of: kept.rates.keys)
+                out.from = newCurrency ? fetched.from : min(kept.from, fetched.from)
+                out.newest = max(kept.newest, fetched.newest)
+                out.published = Set(kept.published + fetched.published).sorted()
+            }
+            out.from = max(out.from, min(keepFrom, out.newest.addingTimeInterval(-Double(keptDays) * 86_400)))
+            out.rates = out.rates.mapValues { $0.filter { $0.day >= out.from } }
+            return out
+        }
+
+        private static func problem(_ error: any Error) -> String {
+            switch error {
+            case is NoRates: "its answer held no rates"
+            case let error as ECBError: "the ECB answered \(error.status)"
+            case let error as URLError: error.localizedDescription
+            default: "\(error)"
+            }
         }
 
         private static func fetch(

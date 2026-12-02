@@ -30,6 +30,9 @@ extension CoreLogic {
             // New items not saved yet, from the first whose ECB rate isn't known yet on, and what it waits for.
             public var waiting = 0
             public var waitingFor: String?
+            // Worth telling: the rates couldn't be fetched, or the item has waited longer than the ECB ever goes
+            // without publishing. Waiting for a weekend or a day's publication is routine.
+            public var waitingIsUnusual = false
 
             public init(endpoint: Trading212Endpoint) { self.endpoint = endpoint }
         }
@@ -186,13 +189,14 @@ extension CoreLogic {
                 cache.ecbRates = got.rates
                 fetchProblem = got.problem
             }
-            let valuation = value(fresh, rates: cache.ecbRates, fetchProblem: fetchProblem)
+            let valuation = value(fresh, rates: cache.ecbRates, fetchProblem: fetchProblem, now: now)
             if let refused = valuation.refused {
                 outcome.refused = refused
                 return outcome
             }
             outcome.waiting = valuation.waiting
             outcome.waitingFor = valuation.waitingFor
+            outcome.waitingIsUnusual = valuation.waitingIsUnusual
             guard !valuation.save.isEmpty else { return outcome }
             for v in valuation.save {
                 let c = v.candidate
@@ -285,14 +289,18 @@ extension CoreLogic {
             // New items not saved, and what the first of them waits for.
             var waiting = 0
             var waitingFor: String?
+            var waitingIsUnusual = false
             var refused: String?
         }
+
+        // Longer than the ECB's longest regular gap, Easter's: from Thursday's rates to Tuesday's afternoon.
+        static let usualWait: TimeInterval = 5 * 86_400
 
         // A euro item at its amount; any other at the ECB rate of its UTC day in cents, half up, as a statement
         // import values its row (D21), and only once the ECB has published on or after that day, so no later fetch
         // can give it another rate (D26). Nothing from the first item that can't be valued yet on is saved: the next
         // run reads back to a week before the newest saved event of the endpoint's kinds, so it reads it again.
-        static func value(_ fresh: [(Candidate, String?)], rates: ECBRates?, fetchProblem: String?) -> Valuation {
+        static func value(_ fresh: [(Candidate, String?)], rates: ECBRates?, fetchProblem: String?, now: Date) -> Valuation {
             var valuation = Valuation()
             var refusals = Set<Refusal>()
             var valued: [Valued] = []
@@ -312,11 +320,13 @@ extension CoreLogic {
                 case .notYet, .notCovered:
                     guard firstWaiting == nil else { continue }
                     firstWaiting = c.occurredAt
-                    if lookup == .notCovered, let fetchProblem {
+                    // A failed fetch is what it waits for, not a publication that may be out already.
+                    if let fetchProblem {
                         valuation.waitingFor = "the ECB's rates, which couldn't be fetched (\(fetchProblem))"
                     } else {
                         valuation.waitingFor = "the ECB's \(need.currency) rate of \(Funds.dayRange(day...day))"
                     }
+                    valuation.waitingIsUnusual = fetchProblem != nil || now.timeIntervalSince(c.occurredAt) > usualWait
                 case .tooOld:
                     refusals.insert(.noRate(need.currency, day))
                 case .unpublished:
