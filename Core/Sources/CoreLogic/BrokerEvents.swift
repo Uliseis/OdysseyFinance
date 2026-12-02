@@ -419,17 +419,24 @@ extension CoreLogic {
         // else the one instrument whose name it prints (older files put the company name in
         // Ticker, with no ISIN), else what it prints. Known from saved events and the statements.
         // A stock the account knows only from the API (bought after its statements) keeps the API's
-        // key, found by ISIN, so a later statement's rows join its position.
+        // key, found by ISIN, so a later statement's rows join its position; once a statement row is
+        // saved under that key, rows with its ticker take the key it was saved under.
         private struct Instruments {
             var keys = Set<String>()
             var byISIN: [String: Set<String>] = [:]
             var byName: [String: Set<String>] = [:]
+            var statementKeyByTicker: [String: String] = [:]
             var statementKeys = Set<String>()
             var apiOnlyByISIN: [String: Set<String>] = [:]
 
             init(saved: [BrokerEvent], incoming: [Trading212CSV.Row]) {
                 let positions = saved.filter { BrokerEventKind(rawValue: $0.kind).map(positionKinds.contains) ?? false }
-                statementKeys = Set(positions.filter { $0.source == statementSource }.compactMap(\.instrumentKey))
+                let statement = positions.filter { $0.source == statementSource }.sorted { $0.occurredAt < $1.occurredAt }
+                for e in statement {
+                    guard let ticker = e.ticker, let key = e.instrumentKey, statementKeyByTicker[ticker] == nil else { continue }
+                    statementKeyByTicker[ticker] = key
+                }
+                statementKeys = Set(statement.compactMap(\.instrumentKey))
                 for e in positions where e.source == apiSource {
                     guard let key = e.instrumentKey, !statementKeys.contains(key), let isin = e.isin else { continue }
                     apiOnlyByISIN[isin, default: []].insert(key)
@@ -438,7 +445,7 @@ extension CoreLogic {
                     BrokerEventKind(rawValue: e.kind).flatMap { positionKinds.contains($0) ? e.instrumentKey : nil }
                         .map { (key: $0, isin: e.isin, name: e.name) }
                 } + incoming.compactMap { r in
-                    positionKinds.contains(r.kind) ? r.ticker.map { (key: $0, isin: r.isin, name: r.name) } : nil
+                    positionKinds.contains(r.kind) ? r.ticker.map { (key: positionKey($0, isin: r.isin), isin: r.isin, name: r.name) } : nil
                 }
                 for r in reported {
                     keys.insert(r.key)
@@ -447,13 +454,17 @@ extension CoreLogic {
                 }
             }
 
+            private func positionKey(_ ticker: String, isin: String?) -> String {
+                if let key = statementKeyByTicker[ticker] { return key }
+                if statementKeys.contains(ticker) { return ticker }
+                return isin.flatMap { apiOnlyByISIN[$0]?.count == 1 ? apiOnlyByISIN[$0]!.first : nil } ?? ticker
+            }
+
             func key(for row: Trading212CSV.Row) -> String? {
                 func only(_ found: Set<String>?) -> String? { found?.count == 1 ? found!.first : nil }
-                if positionKinds.contains(row.kind) {
-                    guard let ticker = row.ticker, !statementKeys.contains(ticker) else { return row.ticker }
-                    return row.isin.flatMap { only(apiOnlyByISIN[$0]) } ?? ticker
-                }
+                if positionKinds.contains(row.kind) { return row.ticker.map { positionKey($0, isin: row.isin) } }
                 guard row.kind == .fee else { return nil }
+                if let ticker = row.ticker, let key = statementKeyByTicker[ticker] { return key }
                 if let ticker = row.ticker, keys.contains(ticker) { return ticker }
                 return row.isin.flatMap { only(byISIN[$0]) }
                     ?? [row.ticker, row.name].compactMap { $0 }.lazy.compactMap { only(byName[$0]) }.first
