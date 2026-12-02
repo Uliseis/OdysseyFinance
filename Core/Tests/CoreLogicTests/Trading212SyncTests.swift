@@ -155,6 +155,27 @@ final class Trading212SyncTests: XCTestCase {
         XCTAssertTrue(try apiEvents(ctx).isEmpty)
     }
 
+    // Only what would have to be saved needs euros: a USD row the statements already hold still matches.
+    func test_aUSDWalletItemUpToTheStatementsEnd_matchesItsStatementRow() async throws {
+        let fake = FakeTrading212(transactions: ["": F.page([
+            F.transaction("tx-2", "2030-01-26T09:00:00Z", type: "DEPOSIT", amount: "200.00"),
+            F.transaction("tx-usd", "2030-01-19T03:00:00Z", type: "INTEREST_ON_FREE_CASH", amount: "0.05", currency: "USD"),
+        ])])
+        let (ctx, account) = try setUp(fake)
+        let key = "t212:v1:00000000-cccc-4000-8000-000000000003"
+        ctx.insert(BrokerEvent(
+            id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: key), account: account, kind: "interest",
+            occurredAt: F.at("2030-01-19T03:00:00Z"), amount: F.d("0.05"), currency: "USD", amountEur: F.d("0.05"),
+            fxRateUsed: 1, source: "statement", importKey: key))
+        try ctx.save()
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertNil(outcome.endpoint(.transactions)?.refused)
+        XCTAssertEqual(outcome.endpoint(.transactions)?.alreadySaved, 1)
+        XCTAssertEqual(try apiEvents(ctx).map(\.importKey), ["t212:v1:tx-2"])
+    }
+
     func test_anUnknownFillTypeOrAReturnOfCapital_isRefusedByName() async throws {
         let fake = FakeTrading212(
             orders: ["": F.page([F.fill("8000000003", "2030-01-25T15:00:00Z", type: "SPIN_OFF", units: "1", net: "0"),

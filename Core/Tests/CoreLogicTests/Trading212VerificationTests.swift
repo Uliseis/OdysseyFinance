@@ -43,6 +43,7 @@ final class Trading212VerificationTests: XCTestCase {
         let fake = FakeTrading212(
             orders: [
                 "": F.page([
+                    F.fill("8000000010", "2030-02-11T15:00:00Z", units: "1", net: "-9.00", wallet: "USD"), // refused
                     F.fill("8000000009", "2030-02-10T15:00:00Z", units: "1", net: "-50"),                  // after the statements
                     F.fill("8000000005", "2030-02-01T06:00:00Z", side: "BUY", type: "STOCK_SPLIT", units: "45", net: "0"),
                     F.fill("8000000004", "2030-02-01T06:00:00Z", side: "SELL", type: "STOCK_SPLIT", units: "4.5", net: "0"),
@@ -51,7 +52,7 @@ final class Trading212VerificationTests: XCTestCase {
                     F.fill("8000000003", "2030-01-05T10:00:01Z", units: "1", net: "-41.00"),              // a second off
                     F.fill("8000000002", "2030-01-04T10:00:00Z", units: "1", net: "-40.00"),              // by fingerprint
                     F.fill("8000000001", "2030-01-03T14:30:15Z", units: "2.5", net: "-100.00"),           // EOF<fill id>
-                    F.fill("8000000000", "2030-01-02T10:00:00Z", units: "1", net: "-9.00", wallet: "USD"), // refused
+                    F.fill("8000000000", "2030-01-02T10:00:00Z", type: "SPIN_OFF", units: "1", net: "0"),   // refused
                 ]),
             ],
             dividends: ["": F.page([F.dividend("div-1", "2030-01-21T00:00:00Z", amount: "0.85"),          // a day off
@@ -65,11 +66,11 @@ final class Trading212VerificationTests: XCTestCase {
 
         let orders = report.orders
         XCTAssertEqual(orders.pages, 2)
-        XCTAssertEqual(orders.items, 7)
+        XCTAssertEqual(orders.items, 8)
         XCTAssertTrue(orders.complete)
         XCTAssertNil(orders.problem)
-        XCTAssertEqual(orders.types, ["TRADE": 5, "STOCK_SPLIT": 2])
-        XCTAssertEqual(orders.refused, 1)
+        XCTAssertEqual(orders.types, ["TRADE": 5, "STOCK_SPLIT": 2, "SPIN_OFF": 1])
+        XCTAssertEqual(orders.refused, 2)
         XCTAssertEqual(orders.matchedByKey, 0)
         XCTAssertEqual(orders.matchedByStatementKeyForm, ["EOF<fill id>": 1])
         XCTAssertEqual(orders.matchedByFingerprint, 3, "the 4 January buy and both split legs")
