@@ -273,10 +273,10 @@ final class InvestmentRefreshTests: XCTestCase {
         XCTAssertEqual(store.stored?.missingScopes, [])
     }
 
-    // A positions answer that falls short of the summary by more than a euro would lower the value
+    // A positions answer that falls short of the summary past the tolerance would lower the value
     // silently: the summary's total is recorded instead, and the gap named.
     @MainActor
-    func testAGapOverAEuroBetweenPositionsAndSummary_recordsTheSummarysTotal() async throws {
+    func testAGapPastTheToleranceBetweenPositionsAndSummary_recordsTheSummarysTotal() async throws {
         let ctx = try S.makeContext()
         let account = try t212Account(ctx, statements: false)
         let fake = FakeTrading212(summary: .success(F.summary(total: "205.37", cash: "5.00")),
@@ -291,6 +291,31 @@ final class InvestmentRefreshTests: XCTestCase {
         let v = try XCTUnwrap(CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last)
         XCTAssertEqual(v.marketValueEur, F.d("205.37"))
         XCTAssertEqual(store.stored?.readings.count, 1, "the reading is still kept")
+    }
+
+    // The summary and the positions are a second apart, so prices can move between them: a gap up to
+    // €5 or 0.5% of the total, whichever is larger, is the market, and the positions' value stands.
+    @MainActor
+    func testTheGapAllowedIsFiveEurosOrHalfAPercentOfTheTotal() async throws {
+        func value(total: String, positions: String) async throws -> Decimal {
+            let ctx = try S.makeContext()
+            let account = try t212Account(ctx, statements: false)
+            let fake = FakeTrading212(summary: .success(F.summary(total: total, cash: "5.00")),
+                                      positions: .success([F.position("ZZA_US_EQ", isin: F.isinA, quantity: "1", value: positions)]))
+            _ = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
+                            now: t212Now)
+            return try XCTUnwrap(CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last).marketValueEur
+        }
+        // 0.5% of 205.37 is 1.03, under the €5 floor.
+        let floorAt = try await value(total: "205.37", positions: "195.37")
+        XCTAssertEqual(floorAt, F.d("200.37"), "€5.00 off: the positions")
+        let floorPast = try await value(total: "205.37", positions: "195.36")
+        XCTAssertEqual(floorPast, F.d("205.37"), "€5.01 off: the summary")
+        // 0.5% of 2000.00 is 10.00.
+        let shareAt = try await value(total: "2000.00", positions: "1985.00")
+        XCTAssertEqual(shareAt, F.d("1990.00"), "€10.00 off: the positions")
+        let sharePast = try await value(total: "2000.00", positions: "1984.99")
+        XCTAssertEqual(sharePast, F.d("2000.00"), "€10.01 off: the summary")
     }
 
     @MainActor
