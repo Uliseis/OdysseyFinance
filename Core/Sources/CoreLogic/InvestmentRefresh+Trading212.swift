@@ -1,0 +1,129 @@
+import Foundation
+import SwiftData
+import CoreModel
+import CoreIntegrations
+
+extension CoreLogic.InvestmentRefresh {
+    // What one run read from Trading 212: the value to record, and what following the history needs.
+    struct Trading212Run {
+        let source: any Trading212Source
+        let store: any Trading212CacheStore
+        var cache: CoreLogic.Trading212Cache
+        var marketValueEur: Decimal
+        let cashValueEur: Decimal?
+        // Scopes the key lacked for the positions.
+        var missingScopes: [String] = []
+    }
+
+    // The summary, then the positions. The value is the positions' values plus the summary's cash,
+    // each in cents, from that one reading, so a P&L breakdown from the same reading has no value
+    // check to show (D22); the summary's total is only its cross-check. Without positions the value
+    // is the summary's total in cents. The reading is cached on the device, one per UTC day (D23).
+    @MainActor
+    static func readTrading212(
+        keychain: any MarketKeys, source makeSource: (Trading212Credentials) -> any Trading212Source,
+        store: any Trading212CacheStore, now: Date, outcome: inout Outcome
+    ) async -> Trading212Run? {
+        let source: any Trading212Source
+        do {
+            source = makeSource(try keychain.loadTrading212())
+        } catch {
+            outcome.failures.append("Trading 212: \(keyProblem(error, named: "API key"))")
+            return nil
+        }
+        let summary: Trading212Summary
+        do {
+            summary = try await source.accountSummary()
+        } catch {
+            outcome.failures.append("Trading 212: \(requestProblem(error))")
+            if let scope = (error as? Trading212Error)?.missingScope, var cache = store.load() {
+                cache.missingScopes = [scope]
+                try? store.save(cache)
+            }
+            return nil
+        }
+        let loaded = store.load()
+        if loaded == nil { outcome.notices.append("The Trading 212 cache couldn't be read; it starts again from this reading.") }
+        var run = Trading212Run(
+            source: source, store: store, cache: loaded ?? .init(),
+            marketValueEur: CoreLogic.Funds.cents(summary.totalValueEur), cashValueEur: summary.cashEur.map(CoreLogic.Funds.cents))
+        guard let cash = summary.cashEur else {
+            outcome.notices.append("Trading 212's summary has no cash figure, so its value is its total.")
+            return run
+        }
+        let positions: [Trading212Position]
+        do {
+            positions = try await source.positions()
+        } catch {
+            if let scope = (error as? Trading212Error)?.missingScope {
+                run.missingScopes.append(scope)
+            } else {
+                outcome.notices.append("Trading 212 positions: \(requestProblem(error)); the value is the summary's total.")
+            }
+            return run
+        }
+        let wallets = Set(positions.map(\.walletCurrency)).subtracting(["EUR"])
+        guard wallets.isEmpty else {
+            outcome.notices.append("Trading 212 valued its positions in \(wallets.sorted().joined(separator: ", ")), not euros; "
+                + "the value is the summary's total.")
+            return run
+        }
+        // Sorted, so a reading that says nothing new compares equal to the one before.
+        let reading = CoreLogic.T212Reading(
+            takenAt: now, summary: .init(total: summary.totalValueEur, cash: cash, invested: summary.investedEur),
+            positions: positions.map {
+                .init(apiTicker: $0.instrument.ticker, isin: $0.instrument.isin, name: $0.instrument.name,
+                      currency: $0.instrument.currency ?? "", quantity: $0.quantity, averagePricePaid: $0.averagePricePaid,
+                      currentPrice: $0.currentPrice, currentValueEur: $0.currentValue, totalCostEur: $0.totalCost)
+            }.sorted { $0.apiTicker < $1.apiTicker })
+        run.marketValueEur = reading.positions.reduce(0) { $0 + CoreLogic.Funds.cents($1.currentValueEur) }
+            + CoreLogic.Funds.cents(cash)
+        run.cache.add(reading)
+        do { try store.save(run.cache) } catch { outcome.notices.append("The Trading 212 reading wasn't cached: \(error)") }
+        return run
+    }
+
+    // The history follows only the account whose statements are imported (D23), once its value is
+    // saved. The scopes the key lacked stay in the cache for the account's page.
+    @MainActor
+    static func followTrading212(
+        _ accounts: [Account], run: inout Trading212Run, in ctx: ModelContext, now: Date, outcome: inout Outcome
+    ) async {
+        var scopes = run.missingScopes
+        let following = accounts.filter { (try? CoreLogic.Trading212Sync.follows($0, in: ctx)) == true }
+        if following.count > 1 {
+            outcome.failures.append("More than one account valued from Trading 212 holds its statements; its history isn't followed.")
+        } else if let account = following.first {
+            let name = account.displayName
+            let sync = await CoreLogic.Trading212Sync.run(
+                account: account, source: run.source, cache: &run.cache, store: run.store, in: ctx, now: now)
+            scopes += sync.missingScopes
+            if sync.inserted > 0 {
+                outcome.notices.append("\(name): \(count(sync.inserted, "new Trading 212 event")) from the API.")
+            }
+            for endpoint in sync.endpoints {
+                let label = endpoint.endpoint == .transactions ? "cash movements" : endpoint.endpoint.rawValue
+                if let refused = endpoint.refused {
+                    outcome.failures.append("\(name): Trading 212 \(label) not saved: \(refused).")
+                }
+                if let unfinished = endpoint.unfinished {
+                    outcome.notices.append("\(name): Trading 212 \(label) stopped early (\(unfinished)); the next refresh goes on.")
+                }
+                if endpoint.transfers > 0 {
+                    outcome.notices.append("\(name): Trading 212 reported \(count(endpoint.transfers, "transfer")), "
+                        + "saved as money in or out; check it.")
+                }
+            }
+        }
+        var seen = Set<String>()
+        run.cache.missingScopes = scopes.filter { seen.insert($0).inserted }
+        for scope in run.cache.missingScopes {
+            outcome.notices.append("The Trading 212 key lacks \(scope): add it in Trading 212 → Settings → API.")
+        }
+        do { try run.store.save(run.cache) } catch { outcome.notices.append("The Trading 212 cache wasn't saved: \(error)") }
+    }
+
+    static func missingScopeText(_ scope: String) -> String {
+        "the API key lacks \(scope); add it in Trading 212 → Settings → API"
+    }
+}

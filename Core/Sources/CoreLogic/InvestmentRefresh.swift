@@ -83,6 +83,8 @@ extension CoreLogic {
             crypto: any CryptoPriceSource = CryptoPriceClient(),
             fundPrices: @escaping (_ apiKey: String) -> any FundPriceSource = { EODHDClient(apiKey: $0) },
             fundPriceCache: any FundPriceCacheStore = FundPriceCacheFile(),
+            trading212: @escaping (Trading212Credentials) -> any Trading212Source = { Trading212Client(credentials: $0) },
+            trading212Cache: any Trading212CacheStore = Trading212CacheFile(),
             now: Date = .now
         ) async -> Outcome {
             if let current { return await current.value }
@@ -93,7 +95,7 @@ extension CoreLogic {
                 await wait(for: fetching)
                 return await refreshAll(
                     in: ctx, keychain: keychain, crypto: crypto, fundPrices: fundPrices,
-                    fundPriceCache: fundPriceCache, now: now)
+                    fundPriceCache: fundPriceCache, trading212: trading212, trading212Cache: trading212Cache, now: now)
             }
             current = task
             return await task.value
@@ -228,7 +230,8 @@ extension CoreLogic {
         private static func refreshAll(
             in ctx: ModelContext, keychain: any MarketKeys, crypto: any CryptoPriceSource,
             fundPrices: (_ apiKey: String) -> any FundPriceSource, fundPriceCache: any FundPriceCacheStore,
-            now: Date
+            trading212 makeTrading212: (Trading212Credentials) -> any Trading212Source,
+            trading212Cache: any Trading212CacheStore, now: Date
         ) async -> Outcome {
             var outcome = Outcome()
             guard let accounts = try? liveValuedAccounts(in: ctx), !accounts.isEmpty else {
@@ -244,16 +247,10 @@ extension CoreLogic {
                 catch { outcome.failures.append("Crypto prices: \(requestProblem(error))") }
             }
 
-            var t212: Trading212Summary?
+            var t212: Trading212Run?
             if accounts.contains(where: { $0.liveValueSource == trading212Source }) {
-                do {
-                    let creds = try keychain.loadTrading212()
-                    t212 = try await Trading212Client(credentials: creds).accountSummary()
-                } catch let error as MarketKeyError {
-                    outcome.failures.append("Trading 212: \(keyProblem(error, named: "API key"))")
-                } catch {
-                    outcome.failures.append("Trading 212: \(requestProblem(error))")
-                }
+                t212 = await readTrading212(
+                    keychain: keychain, source: makeTrading212, store: trading212Cache, now: now, outcome: &outcome)
             }
 
             let fundAccounts = accounts.filter { $0.liveValueSource == fundsSource }
@@ -269,8 +266,8 @@ extension CoreLogic {
                 var cash: Decimal?
 
                 if source == trading212Source, let t212 {
-                    market = t212.totalValueEur
-                    cash = t212.cashEur
+                    market = t212.marketValueEur
+                    cash = t212.cashValueEur
                 } else if let coin = coinId(from: source), let price = prices[coin] {
                     guard let qty = account.assetQuantity else {
                         outcome.failures.append("\(account.displayName): no quantity set")
@@ -307,6 +304,12 @@ extension CoreLogic {
                 } catch {
                     outcome.failures.append("\(account.displayName): \(error)")
                 }
+            }
+            // After the values: they're saved whatever the history does.
+            if var t212 {
+                await followTrading212(
+                    accounts.filter { $0.liveValueSource == trading212Source }, run: &t212, in: ctx, now: now,
+                    outcome: &outcome)
             }
             return outcome
         }
@@ -1094,13 +1097,13 @@ extension CoreLogic {
             return days
         }
 
-        private static func count(_ n: Int, _ noun: String) -> String {
+        static func count(_ n: Int, _ noun: String) -> String {
             "\(n) \(noun)\(n == 1 ? "" : "s")"
         }
 
         // The keys can't be read until the phone is unlocked once after boot, which a background
         // run may hit: asking for the key again wouldn't help then.
-        private static func keyProblem(_ error: any Error, named key: String) -> String {
+        static func keyProblem(_ error: any Error, named key: String) -> String {
             switch error as? MarketKeyError {
             case .notFound: "add the \(key) in Settings"
             case .keychain(errSecInteractionNotAllowed): "the \(key) can't be read until the iPhone is unlocked after a restart"
@@ -1109,7 +1112,8 @@ extension CoreLogic {
         }
 
         // Trading 212's and CoinGecko's errors in a few words, without the answer's body.
-        private static func requestProblem(_ error: any Error) -> String {
+        static func requestProblem(_ error: any Error) -> String {
+            if let scope = (error as? Trading212Error)?.missingScope { return missingScopeText(scope) }
             if let t212 = error as? Trading212Error, t212.status == 401 || t212.status == 403 {
                 return "the API key was rejected; check it in Settings"
             }
