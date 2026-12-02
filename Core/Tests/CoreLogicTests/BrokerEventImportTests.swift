@@ -498,14 +498,31 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertEqual(s.netPaidInEur, 1000, "the deposit counts once")
     }
 
-    func test_aRowThatDiffersFromTheAPIsEvent_isSaved() throws {
+    // Where the API sync already saved the account's history, a statement row matching none of its
+    // events could be one of them reported differently: refused, never saved beside it.
+    func test_aRowInsideTheAPIsSpanThatMatchesNoneOfItsEvents_isRefused() throws {
         let ctx = try TransferTestSupport.makeContext()
         let account = try makeAccount(ctx)
         apiEvent(ctx, account, .buy, "2030-01-03 14:30:16", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "2.5",
                  amount: "-100.00", importKey: "t212:v1:fill:8000000001")
+        apiEvent(ctx, account, .dividend, "2030-01-20 00:00:00", key: "ZZB", ticker: "ZZB_US_EQ", isin: S.isinB, units: "1",
+                 amount: "0.40", importKey: "t212:v1:div:div-ref")
         try ctx.save()
-        let s = try B.importStatements(csvs: [S.csv(S.older, [S.buyEur])], ecbRates: [], into: account, in: ctx, now: now)
-        XCTAssertEqual(count(s, .buy)?.new, 1, "a second apart is another trade")
+
+        let error = importError {
+            try B.importStatements(csvs: [S.csv(S.older, [S.deposit, S.buyEur, S.dividend])], ecbRates: [], into: account,
+                                   in: ctx, now: now)
+        }
+        // The deposit is a cash movement, and the API saved none.
+        XCTAssertEqual(error, .unmatchedByAPI(["t212:v1:EOF0000000001", "t212:v1:dividend:2030-01-20T10:00:00:ZZA:2.5:EUR0.85#1"]))
+        XCTAssertFalse(try events(ctx).contains { $0.source == "statement" })
+
+        // After the API's newest event of its kind, a row is new.
+        var later = S.buyEur
+        later["ID"] = "EOF0000000098"
+        later["time"] = "2030-01-03 14:30:17"
+        let s = try B.importStatements(csvs: [S.csv(S.older, [later])], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .buy)?.new, 1)
     }
 
     // A stock first bought after the statements was keyed by its API ticker; a later statement's rows
