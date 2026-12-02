@@ -210,7 +210,9 @@ struct StocksPnlSection: View {
     // What E is made of: the value check and the cash check (docs/ARCHITECTURE.md).
     private static func unexplained(_ b: CoreLogic.Trading212Reconciliation.Breakdown) -> [String] {
         var out: [String] = []
-        if b.valueCheckEur != 0 {
+        if b.valueIsSummaryTotal {
+            out.append("The account’s value is Trading 212’s summary total, which is \(StockFormat.signed(b.valueCheckEur)) from this reading’s positions plus cash: its positions may be missing some, or prices moved between the two answers.")
+        } else if b.valueCheckEur != 0 {
             let source = b.mode == .reading ? "this reading’s positions plus cash" : "Trading 212’s latest valuation"
             out.append("The account’s value is \(StockFormat.signed(b.valueCheckEur)) from \(source).")
         }
@@ -232,7 +234,7 @@ struct StocksPnlSection: View {
             out.append("The checkmark: every cent is explained, and the money paid in is the account’s.")
         }
         // Shown, not summed: the account's value comes from the positions.
-        if let readings = b.readingsCheckEur, readings != 0 {
+        if let readings = b.readingsCheckEur, readings != 0, !b.valueIsSummaryTotal {
             out.append("Trading 212’s summary total is \(StockFormat.signed(readings)) from its positions plus cash.")
         }
         for check in b.units where !check.matches {
