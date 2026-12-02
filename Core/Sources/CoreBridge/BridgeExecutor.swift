@@ -722,6 +722,9 @@ public enum BridgeExecutor {
                 + "ticker, name or amount a later export rewrote, so saving them would count them twice: \(list(pairs))"
         case .unsupportedConversions(let keys):
             return "conversions between two currencies other than the euro aren't supported: \(list(keys))"
+        case .unmatchedByAPI(let keys):
+            return "these rows fall where the Trading 212 API sync already saved the account's history but match none of "
+                + "its events, so saving them could count one twice: \(list(keys))"
         case .missingRates(let days):
             return "no ECB rate published in the week up to \(list(days)): propose the import again so the server "
                 + "embeds them, with a current ECB file if one was named"
