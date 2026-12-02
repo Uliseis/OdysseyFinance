@@ -348,6 +348,48 @@ final class StockPriceYearTests: XCTestCase {
         XCTAssertEqual(cache.cache.forexAttempts["USD"], day(13), "the rates were still asked for today")
     }
 
+    // Each request is answered, then the cancel stops the next one before it goes out.
+    func testACancelAfterTheLookupLeavesTheDaysTryUnused() async throws {
+        var sent = 0
+        source.onRequest = {
+            sent += 1
+            if sent == 1 { R.cancel() }
+        }
+
+        let outcome = await loadStockYear()
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(source.requests, ["lookup \(s) USD"])
+        XCTAssertEqual(cache.cache.requestCount, 1, "the lookup went out")
+        XCTAssertEqual(cache.cache.stocks[s]?.symbol, "ZZA.US")
+        XCTAssertNil(cache.cache.stockAttempts[s])
+
+        let again = await loadStockYear(at: now.addingTimeInterval(60))
+        XCTAssertEqual(again, .fetched)
+        XCTAssertEqual(source.requests, ["lookup \(s) USD", "closes ZZA.US", "rates USD"])
+    }
+
+    func testACancelAfterTheClosesLeavesTheDaysTriesUnused() async throws {
+        var sent = 0
+        source.onRequest = {
+            sent += 1
+            if sent == 2 { R.cancel() }
+        }
+
+        let outcome = await loadStockYear()
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(source.requests, ["lookup \(s) USD", "closes ZZA.US"])
+        XCTAssertEqual(cache.cache.requestCount, 2)
+        XCTAssertEqual(cache.cache.stocks[s]?.yearFetchedDay, day(13), "the closes are kept")
+        XCTAssertNil(cache.cache.stockAttempts[s])
+        XCTAssertNil(cache.cache.forexAttempts["USD"])
+
+        let again = await loadStockYear(at: now.addingTimeInterval(60))
+        XCTAssertEqual(again, .fetched)
+        XCTAssertEqual(source.requests, ["lookup \(s) USD", "closes ZZA.US", "rates USD"])
+    }
+
     func testCancelStopsAStockYear() async throws {
         source.delay = .seconds(30)
         source.onRequest = { R.cancel() }

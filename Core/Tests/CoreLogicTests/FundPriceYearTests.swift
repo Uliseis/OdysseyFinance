@@ -271,6 +271,30 @@ final class FundPriceYearTests: XCTestCase {
         XCTAssertEqual(source.latests, [a, a])
     }
 
+    // The lookup is answered, then the cancel stops the year before it goes out.
+    func testACancelAfterTheLookupLeavesTheDaysTryUnused() async throws {
+        var cancelled = false
+        source.onRequest = {
+            guard !cancelled else { return }
+            cancelled = true
+            R.cancel()
+        }
+
+        let outcome = await loadYear()
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(source.lookups, [a])
+        XCTAssertEqual(source.latests, [])
+        XCTAssertEqual(cache.cache.requestCount, 1, "the lookup went out")
+        XCTAssertEqual(cache.cache.funds[a]?.name, "Example Fund A")
+        XCTAssertNil(cache.cache.yearAttempts[a])
+
+        let again = await loadYear(at: now.addingTimeInterval(60))
+        XCTAssertEqual(again, .fetched)
+        XCTAssertEqual(source.lookups, [a])
+        XCTAssertEqual(source.latests, [a])
+    }
+
     func testCancelStopsAYearFetch() async throws {
         source.delay = .seconds(30)
         source.onRequest = { R.cancel() }
