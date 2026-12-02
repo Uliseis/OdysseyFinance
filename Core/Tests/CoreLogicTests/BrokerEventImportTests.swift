@@ -525,6 +525,32 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertEqual(count(s, .buy)?.new, 1)
     }
 
+    // The API may never list ADR fees: a kind it saved nothing of in the statement's span refuses nothing.
+    func test_aFeeTheAPIDoesntReport_isSavedInsideItsSpan() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .buy, "2030-01-03 14:30:15", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "2.5",
+                 amount: "-100.00", importKey: "t212:v1:fill:8000000001")
+        apiEvent(ctx, account, .interest, "2030-01-25 03:00:00", amount: "0.04", importKey: "t212:v1:int-ref")
+        try ctx.save()
+        let s = try B.importStatements(csvs: [S.csv(S.older, [S.buyEur, S.adrFee])], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .buy)?.saved, 1)
+        XCTAssertEqual(count(s, .fee)?.new, 1)
+    }
+
+    // A statement older than anything the API saved fills a gap: the API covered none of its span.
+    func test_anOlderStatementFillingAGapBeforeTheAPI_isSaved() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .buy, "2030-02-10 15:00:00", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "1",
+                 amount: "-50.00", importKey: "t212:v1:fill:8000000009")
+        apiEvent(ctx, account, .deposit, "2030-02-11 09:00:00", amount: "500.00", importKey: "t212:v1:dep-ref")
+        try ctx.save()
+        let s = try B.importStatements(csvs: [S.csv(S.older, [S.deposit, S.buyEur])], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .deposit)?.new, 1)
+        XCTAssertEqual(count(s, .buy)?.new, 1)
+    }
+
     // A stock first bought after the statements was keyed by its API ticker; a later statement's rows
     // for it join that position instead of opening a second one under the statement's ticker.
     func test_aStockKnownOnlyFromTheAPI_keepsItsKeyWhenAStatementCoversIt() throws {
