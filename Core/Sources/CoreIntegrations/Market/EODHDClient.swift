@@ -222,14 +222,15 @@ public struct EODHDClient: FundPriceSource, StockPriceSource, Sendable {
         let Name: String?
         let Currency: String?
         let ISIN: String?
-        // Anything but a boolean reads as not primary: the fund lookup reads these rows too.
+        // A Code that isn't a string, or anything but a boolean for isPrimary, reads as absent:
+        // the fund lookup reads these rows too, so one odd listing mustn't fail the search.
         let isPrimary: Bool?
 
         private enum CodingKeys: String, CodingKey { case Code, Exchange, Name, Currency, ISIN, isPrimary }
 
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            Code = try c.decodeIfPresent(String.self, forKey: .Code)
+            Code = try? c.decodeIfPresent(String.self, forKey: .Code)
             Exchange = try c.decodeIfPresent(String.self, forKey: .Exchange)
             Name = try c.decodeIfPresent(String.self, forKey: .Name)
             Currency = try c.decodeIfPresent(String.self, forKey: .Currency)
