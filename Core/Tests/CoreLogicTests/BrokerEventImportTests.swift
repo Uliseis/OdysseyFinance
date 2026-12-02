@@ -561,6 +561,18 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertEqual(count(s, .deposit)?.saved, 1)
     }
 
+    // Each statement covers its own dates: two imported together don't cover the months between them.
+    func test_twoStatementsEitherSideOfAPIEvents_eachTakeTheirOwnSpan() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .deposit, "2030-02-10 09:00:00", amount: "500.00", importKey: "t212:v1:dep-ref")
+        try ctx.save()
+        let october = S.csv(S.cashOnly, [deposit("00000000-aaaa-4000-8000-000000000020", "2030-01-02 09:00:00")])
+        let december = S.csv(S.cashOnly, [deposit("00000000-aaaa-4000-8000-000000000021", "2030-03-01 09:00:00")])
+        let s = try B.importStatements(csvs: [october, december], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .deposit)?.new, 2)
+    }
+
     // A statement older than anything the API saved fills a gap: the API covered none of its span.
     func test_anOlderStatementFillingAGapBeforeTheAPI_isSaved() throws {
         let ctx = try TransferTestSupport.makeContext()

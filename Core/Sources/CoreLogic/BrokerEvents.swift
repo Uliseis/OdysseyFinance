@@ -289,17 +289,26 @@ extension CoreLogic {
                 return false
             }
             let insertedKeys = Set(toInsert.map(\.importKey))
-            // An API event of a new euro row's kind left unmatched where the statement covers it (its UTC
-            // day for a dividend, else the span from the first new row to the statement's last) could be
+            // An API event of a new euro row's kind left unmatched where the row's statement covers it (its
+            // UTC day for a dividend, else that file's span from its first new row to its last row) could be
             // that row reported differently. A kind the API saved nothing of there refuses nothing.
-            let lastRow = order.map { incoming[$0]!.occurredAt }.max()
-            let span = toInsert.map(\.occurredAt).min().flatMap { first in lastRow.map { first...max(first, $0) } }
+            var firstNew: [Int: Date] = [:], lastRow: [Int: Date] = [:]
+            for key in order {
+                let at = incoming[key]!.occurredAt
+                for i in files[key]! { lastRow[i] = max(lastRow[i] ?? at, at) }
+            }
+            for row in toInsert {
+                for i in files[row.importKey]! { firstNew[i] = min(firstNew[i] ?? row.occurredAt, row.occurredAt) }
+            }
+            var spans: [Int: ClosedRange<Date>] = [:]
+            for (i, first) in firstNew { spans[i] = first...max(first, lastRow[i]!) }
             let unmatchedByAPI = toInsert.filter { row in
-                guard row.currency == eur, let span else { return false }
+                guard row.currency == eur else { return false }
+                let covered = files[row.importKey]!.compactMap { spans[$0] }
                 return unclaimedAPI.contains { api in
                     api.print.kind == row.kind && (row.kind == .dividend
                         ? Funds.dayStart(api.event.occurredAt) == Funds.dayStart(row.occurredAt)
-                        : span.contains(api.event.occurredAt))
+                        : covered.contains { $0.contains(api.event.occurredAt) })
                 }
             }
             guard unmatchedByAPI.isEmpty else { throw ImportError.unmatchedByAPI(unmatchedByAPI.map(\.importKey)) }
