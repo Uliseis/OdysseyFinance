@@ -276,7 +276,10 @@ extension CoreLogic {
             // A row the API sync saved first is that event (D23): each event matched once, by fingerprint.
             // The API reports euros only.
             let instruments = Instruments(saved: saved, incoming: order.map { incoming[$0]! })
-            var unclaimedAPI = saved.filter { $0.source == apiSource }.compactMap { e in Fingerprint(e).map { (print: $0, event: e) } }
+            // An API event saved under a row's own key (its reference is the row's ID) is that row.
+            let claimedByKey = Set(order.compactMap { existing[$0] }.filter { $0.source == apiSource }.map(\.id))
+            var unclaimedAPI = saved.filter { $0.source == apiSource && !claimedByKey.contains($0.id) }
+                .compactMap { e in Fingerprint(e).map { (print: $0, event: e) } }
             let toInsert = fresh.filter { row in
                 guard row.currency == eur,
                       let print = Fingerprint(kind: row.kind, instrumentKey: instruments.key(for: row), units: row.units,
