@@ -86,15 +86,26 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertTrue(orders.pageSpans.allSatisfy { $0.newestSecondsAgo! <= $0.oldestSecondsAgo! })
         XCTAssertLessThanOrEqual(orders.pageSpans[0].oldestSecondsAgo!, orders.pageSpans[1].newestSecondsAgo!)
         XCTAssertEqual(orders.pageSpans[0].newestSecondsAgo, 3 * 86_400 + 21 * 3600, "11 February 15:00")
+        // The sync reads back to 25 January, a week before the split: it would refuse the USD buy's wallet.
+        XCTAssertEqual(orders.syncWindowItems, 4)
+        XCTAssertEqual(orders.syncWindowAlreadySaved, 2)
+        XCTAssertEqual(orders.syncWindowUnmatched, [:])
+        XCTAssertEqual(orders.syncWouldSave, 0)
+        XCTAssertEqual(orders.syncRefuses, true)
 
         XCTAssertEqual(report.dividends.unmatched, ["dividend": 2])
         XCTAssertEqual(report.dividends.nearMisses, ["dividend": 1])
         XCTAssertEqual(report.dividends.statementRowsWithoutTwin, ["dividend": 1])
+        XCTAssertEqual(report.dividends.syncWindowItems, 1, "the 10 January dividend is before the sync's window")
+        XCTAssertEqual(report.dividends.syncWindowUnmatched, ["dividend": 1])
+        XCTAssertEqual(report.dividends.syncRefuses, true)
 
         XCTAssertEqual(report.transactions.matchedByKey, 1)
         XCTAssertEqual(report.transactions.matchedByFingerprint, 1)
         XCTAssertEqual(report.transactions.reachesFirstStatementRow, false, "the deposit is older than anything the API gave")
         XCTAssertEqual(report.transactions.statementRowsWithoutTwin, [:], "the deposit is out of the API's reach")
+        XCTAssertEqual(report.transactions.syncWindowAlreadySaved, 2)
+        XCTAssertEqual(report.transactions.syncRefuses, false)
 
         // Between every request, inside 20 a minute.
         XCTAssertEqual(pauses.count, 3)
@@ -136,5 +147,35 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertEqual(report.dividends.problem, "the key lacks history:dividends")
         XCTAssertTrue(report.transactions.complete)
         XCTAssertNil(report.splitsReproduced)
+        XCTAssertNil(report.orders.syncRefuses, "the walk never reached the sync's window")
+        XCTAssertEqual(report.transactions.syncRefuses, false, "an empty history refuses nothing")
+    }
+
+    // A limit buy's statement row is timed when the order was placed, minutes before the API's fill, inside the
+    // sync's window. The report counts what the sync itself would do there, not only how the whole history matches.
+    func test_theSyncsOwnWindow_isCounted_forALimitBuyTimedWhenPlaced() async throws {
+        let (ctx, account) = try setUp()
+        let key = "t212:v1:EOF8000000050"
+        ctx.insert(BrokerEvent(
+            id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: key), account: account, kind: "buy",
+            occurredAt: F.at("2030-01-30T14:00:00Z"), instrumentKey: "ZZA", ticker: "ZZA", isin: F.isinA, units: 3,
+            amount: F.d("-90.00"), currency: "EUR", amountEur: F.d("-90.00"), source: "statement", importKey: key))
+        try ctx.save()
+        let fake = FakeTrading212(orders: ["": F.page([
+            F.fill("8000000051", "2030-02-10T11:00:00Z", side: "SELL", units: "1", net: "31.00"),
+            F.fill("8000000050", "2030-01-30T14:07:00Z", units: "3", net: "-90.00"),
+        ])])
+        let report = try await Sync.verify(account: account, source: fake, in: ctx, now: now) { _ in }
+
+        let orders = report.orders
+        XCTAssertEqual(orders.matchedByStatementKeyForm, ["EOF<fill id>": 1])
+        XCTAssertEqual(orders.unmatched, [:])
+        XCTAssertEqual(orders.newerThanStatements, 1)
+        XCTAssertEqual(orders.syncWindowItems, 2)
+        XCTAssertEqual(orders.syncWindowAlreadySaved, 0)
+        XCTAssertEqual(orders.syncWindowUnmatched, ["buy": 1])
+        XCTAssertEqual(orders.syncWindowChanged, 0)
+        XCTAssertEqual(orders.syncWouldSave, 0)
+        XCTAssertEqual(orders.syncRefuses, true)
     }
 }
