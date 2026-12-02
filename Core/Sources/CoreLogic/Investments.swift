@@ -620,12 +620,18 @@ extension CoreLogic {
         public static func setCostBasisOpening(
             _ account: Account, amountEur: Decimal?, at date: Date?, in ctx: ModelContext
         ) throws {
-            account.costBasisOpeningEur = amountEur
             // Normalised to the UTC start of day. A date picker hands back whatever
             // time-of-day it was opened at, and that time is the cut-off deciding which legs
             // count — so re-saving the same figure at a different hour would silently move
             // cost basis. Same boundary the valuation anchors use.
-            account.costBasisOpeningAt = (amountEur == nil ? nil : date).map(dayStart)
+            let day = (amountEur == nil ? nil : date).map(dayStart)
+            // The valuation screen saves the opening it loaded every time; the same figure on
+            // the same UTC day is left exactly as stored.
+            if account.costBasisOpeningEur == amountEur, account.costBasisOpeningAt.map(dayStart) == day {
+                return
+            }
+            account.costBasisOpeningEur = amountEur
+            account.costBasisOpeningAt = day
             try ctx.saveTouchingChanges()
         }
 
