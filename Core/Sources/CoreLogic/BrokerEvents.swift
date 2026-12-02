@@ -378,7 +378,9 @@ extension CoreLogic {
                 case .splitClose, .splitOpen:
                     (key, self.units, self.amount, self.currency, self.second, day) = (instrumentKey, units, nil, nil, second, nil)
                 case .dividend:
-                    (key, self.units, self.amount, self.currency, self.second, day) = (instrumentKey, nil, amountEur ?? amount, nil, nil,
+                    // Without its euro amount, its own amount in its currency, which no euro amount matches.
+                    (key, self.units, self.amount, self.currency, self.second, day) = (instrumentKey, nil, amountEur ?? amount,
+                                                                                       amountEur == nil ? currency : nil, nil,
                                                                                        Funds.dayStart(at))
                 case .interest, .deposit, .withdrawal, .fee:
                     (key, self.units, self.amount, self.currency, self.second, day) = (nil, nil, amount, currency, second, nil)

@@ -16,7 +16,7 @@ extension CoreLogic.Trading212Sync {
             public var problem: String?
             // The API's own types, by count.
             public var types: [String: Int] = [:]
-            // Items the sync refuses (a USD wallet, an action it doesn't model).
+            // Items the sync refuses: an action it doesn't model, or one after the statements in another wallet.
             public var refused = 0
             public var matchedByKey = 0
             // Matched only through a statement's key form, by form.
@@ -156,7 +156,8 @@ extension CoreLogic.Trading212Sync {
             }
             guard seen.insert(c.importKey).inserted else { continue }
             guard c.occurredAt <= end else {
-                report.newerThanStatements += 1
+                // Saving one needs euros.
+                if c.currency == eur { report.newerThanStatements += 1 } else { report.refused += 1 }
                 continue
             }
             if let event = statementByKey[c.importKey], !claimed.contains(event.importKey) {
@@ -195,8 +196,8 @@ extension CoreLogic.Trading212Sync {
             let shifts: [TimeInterval] = c.kind == .dividend ? [-86_400, 86_400] : [-2, -1, 1, 2]
             let near = shifts.contains { shift in
                 CoreLogic.BrokerEvents.Fingerprint(
-                    kind: c.kind, instrumentKey: saved.key(of: c), units: c.units, amount: c.amount, currency: eur,
-                    amountEur: c.amount, at: c.occurredAt.addingTimeInterval(shift)).map(left.contains) ?? false
+                    kind: c.kind, instrumentKey: saved.key(of: c), units: c.units, amount: c.amount, currency: c.currency,
+                    amountEur: c.currency == eur ? c.amount : nil, at: c.occurredAt.addingTimeInterval(shift)).map(left.contains) ?? false
             }
             if near { report.nearMisses[c.kind.rawValue, default: 0] += 1 }
         }

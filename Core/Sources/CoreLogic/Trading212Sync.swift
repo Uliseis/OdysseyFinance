@@ -187,6 +187,12 @@ extension CoreLogic {
                 outcome.refused = why.joined(separator: "; ")
                 return outcome
             }
+            // Saving needs euros: the phone has no ECB rates (D21).
+            let foreign = Set(match.fresh.map(\.0.currency)).subtracting([eur])
+            guard foreign.isEmpty else {
+                outcome.refused = text(Set(foreign.map(Refusal.foreignWallet)))
+                return outcome
+            }
             guard !match.fresh.isEmpty else { return outcome }
             for (c, key) in match.fresh {
                 ctx.insert(BrokerEvent(
@@ -209,7 +215,8 @@ extension CoreLogic {
 
         // MARK: - Mapping
 
-        // An API item as the event it would be saved as: euros only, units positive, cash signed by kind.
+        // An API item as the event it would be saved as: units positive, cash signed by kind, in the
+        // wallet it moved. Only euros can be saved; another wallet's item can still match a statement row.
         struct Candidate {
             let kind: BrokerEventKind
             let occurredAt: Date
@@ -218,6 +225,7 @@ extension CoreLogic {
             let name: String?
             let units: Decimal?
             let amount: Decimal
+            var currency = eur
             let importKey: String
             var transfer = false
         }
@@ -247,27 +255,25 @@ extension CoreLogic {
             default: return .refused(.unknownType(f.type ?? "a fill without a type"))
             }
             let trade = kind == .buy || kind == .sell
-            if trade, f.walletCurrency != eur { return .refused(.foreignWallet(f.walletCurrency)) }
             let amount = kind == .buy ? -abs(f.netValue) : kind == .sell ? abs(f.netValue) : 0
             return .event(Candidate(
                 kind: kind, occurredAt: second(f.filledAt), apiTicker: f.instrument.ticker, isin: f.instrument.isin,
-                name: f.instrument.name, units: abs(f.quantity), amount: amount, importKey: "t212:v1:fill:\(f.id)"))
+                name: f.instrument.name, units: abs(f.quantity), amount: amount, currency: trade ? f.walletCurrency : eur,
+                importKey: "t212:v1:fill:\(f.id)"))
         }
 
         static func map(_ d: Trading212Dividend) -> Mapped {
             let type = d.type ?? ""
             if type.contains("RETURN_OF_CAPITAL") { return .refused(.returnOfCapital(type)) }
-            if let currency = d.currency, currency != eur { return .refused(.foreignWallet(currency)) }
             let key = d.reference.map { "t212:v1:div:\($0)" }
                 ?? "t212:v1:div:\(d.instrument.ticker):\(Trading212CSV.keyTime.string(from: d.paidOn)):\(d.amount)"
             return .event(Candidate(
                 kind: .dividend, occurredAt: second(d.paidOn), apiTicker: d.instrument.ticker, isin: d.instrument.isin,
-                name: d.instrument.name, units: d.quantity.map(abs), amount: d.amount, importKey: key))
+                name: d.instrument.name, units: d.quantity.map(abs), amount: d.amount, currency: d.currency ?? eur, importKey: key))
         }
 
         // Signed by type. A transfer is money in or out like a deposit or withdrawal.
         static func map(_ t: Trading212Transaction) -> Mapped {
-            guard t.currency == eur else { return .refused(.foreignWallet(t.currency)) }
             let kind: BrokerEventKind, amount: Decimal
             switch t.type {
             case "DEPOSIT": (kind, amount) = (.deposit, abs(t.amount))
@@ -281,7 +287,7 @@ extension CoreLogic {
                 ?? "t212:v1:tx:\(t.type):\(Trading212CSV.keyTime.string(from: t.dateTime)):\(t.currency)\(t.amount)"
             return .event(Candidate(
                 kind: kind, occurredAt: second(t.dateTime), apiTicker: nil, isin: nil, name: nil, units: nil, amount: amount,
-                importKey: key, transfer: t.type == "TRANSFER"))
+                currency: t.currency, importKey: key, transfer: t.type == "TRANSFER"))
         }
 
         // MARK: - Matching
@@ -311,8 +317,9 @@ extension CoreLogic {
             }
 
             func fingerprint(of c: Candidate) -> BrokerEvents.Fingerprint? {
+                // Only a euro item's amount is its euro amount.
                 BrokerEvents.Fingerprint(kind: c.kind, instrumentKey: key(of: c), units: c.units, amount: c.amount,
-                                         currency: eur, amountEur: c.amount, at: c.occurredAt)
+                                         currency: c.currency, amountEur: c.currency == eur ? c.amount : nil, at: c.occurredAt)
             }
 
             // Statement events of these kinds by fingerprint, each to be matched once.
