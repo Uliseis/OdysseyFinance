@@ -10,7 +10,7 @@ final class ReloadGateTests: XCTestCase {
     // Shown with the app active since t0, its own load on appear done.
     private func shown() -> Gate {
         var gate = Gate()
-        gate.appeared(active: true, at: at(0))
+        _ = gate.appeared(active: true, at: at(0))
         return gate
     }
 
@@ -50,6 +50,47 @@ final class ReloadGateTests: XCTestCase {
         XCTAssertTrue(gate.storeChanged(at: at(2_000)))
         XCTAssertTrue(gate.storeChanged(at: at(2_000) + Gate.quiet))
         XCTAssertNil(gate.deadline)
+    }
+
+    // A large CloudKit fetch applied in batches: the screen still moves on about once a second.
+    func testAStreamOfSavesStillReloadsAboutOnceASecond() {
+        var gate = shown()
+        XCTAssertTrue(gate.storeChanged(at: at(2_000)))
+        for ms in stride(from: 2_100, to: 3_000, by: 100) {
+            XCTAssertFalse(gate.storeChanged(at: at(ms)), "at \(ms)")
+        }
+        XCTAssertEqual(gate.deadline, at(2_000) + Gate.maxWait, "never later than the longest wait")
+        XCTAssertTrue(gate.storeChanged(at: at(3_000)), "a save once the longest wait is up reloads")
+        XCTAssertNil(gate.deadline)
+        XCTAssertFalse(gate.storeChanged(at: at(3_100)))
+    }
+
+    func testTheTimerReloadsAtTheLongestWaitWhileSavesKeepComing() {
+        var gate = shown()
+        _ = gate.storeChanged(at: at(2_000))
+        for ms in stride(from: 2_100, through: 2_900, by: 100) {
+            _ = gate.storeChanged(at: at(ms))
+        }
+        XCTAssertFalse(gate.deadlinePassed(at: at(2_999)))
+        XCTAssertTrue(gate.deadlinePassed(at: at(3_000)))
+    }
+
+    // SwiftUI can call onAppear again without onDisappear, and then without the screen's load.
+    func testAppearingAgainWithoutDisappearingKeepsAPendingReload() {
+        var gate = shown()
+        _ = gate.storeChanged(at: at(2_000))
+        _ = gate.storeChanged(at: at(2_100))
+        XCTAssertFalse(gate.appeared(active: true, at: at(2_200)))
+        XCTAssertEqual(gate.deadline, at(2_100) + Gate.quiet)
+        XCTAssertTrue(gate.deadlinePassed(at: at(2_100) + Gate.quiet))
+    }
+
+    func testAppearingAgainWithoutDisappearingKeepsAnOwedReload() {
+        var gate = shown()
+        _ = gate.phaseChanged(active: false, at: at(1_000))
+        _ = gate.storeChanged(at: at(2_000))
+        XCTAssertFalse(gate.appeared(active: false, at: at(3_000)))
+        XCTAssertTrue(gate.phaseChanged(active: true, at: at(4_000)))
     }
 
     // The screen's load on appear has just read the store.
@@ -102,7 +143,7 @@ final class ReloadGateTests: XCTestCase {
         }
         XCTAssertNil(gate.deadline)
 
-        gate.appeared(active: true, at: at(10_000))
+        XCTAssertFalse(gate.appeared(active: true, at: at(10_000)))
         XCTAssertNil(gate.deadline)
         XCTAssertFalse(gate.phaseChanged(active: false, at: at(11_000)))
         XCTAssertFalse(gate.phaseChanged(active: true, at: at(12_000)), "its load on appear read every save")
@@ -123,7 +164,7 @@ final class ReloadGateTests: XCTestCase {
         _ = gate.phaseChanged(active: false, at: at(1_000))
         _ = gate.storeChanged(at: at(2_000))
         gate.disappeared()
-        gate.appeared(active: false, at: at(3_000))
+        XCTAssertFalse(gate.appeared(active: false, at: at(3_000)))
 
         XCTAssertFalse(gate.phaseChanged(active: true, at: at(4_000)))
     }
@@ -131,7 +172,7 @@ final class ReloadGateTests: XCTestCase {
     // A launch in the background that still builds the screens.
     func testAScreenShownWhileTheAppIsInTheBackgroundWaitsUntilItIsActive() {
         var gate = Gate()
-        gate.appeared(active: false, at: at(0))
+        XCTAssertFalse(gate.appeared(active: false, at: at(0)))
         XCTAssertFalse(gate.storeChanged(at: at(2_000)))
         XCTAssertFalse(gate.storeChanged(at: at(2_100)))
         XCTAssertNil(gate.deadline)
