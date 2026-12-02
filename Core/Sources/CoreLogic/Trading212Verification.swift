@@ -37,6 +37,17 @@ extension CoreLogic.Trading212Sync {
             // on. nil without items.
             public var newestFirst: Bool?
             public var pageSpans: [PageSpan] = []
+            // The sync's own decision over its own window (from a week before the newest saved event of these
+            // kinds), on the items the walk read: the items there, those it finds saved, those the statements cover
+            // that match nothing (by kind), those that differ from the event their key or statement ID names, and
+            // what it would save. syncRefuses is nil without statement events, or when the walk stopped short of
+            // the window's start.
+            public var syncWindowItems = 0
+            public var syncWindowAlreadySaved = 0
+            public var syncWindowUnmatched: [String: Int] = [:]
+            public var syncWindowChanged = 0
+            public var syncWouldSave = 0
+            public var syncRefuses: Bool?
 
             public init() {}
         }
@@ -119,13 +130,38 @@ extension CoreLogic.Trading212Sync {
             accountId: accountId, now: now)
         report.orders = fills.endpoint
         report.splitsReproduced = fills.splits
+        try dryRun(.orders, orders, date: \.filledAt, map: map, saved: saved, accountId: accountId, in: ctx, into: &report.orders)
+        let dividends = await walk { try await source.dividends(nextPagePath: $0) }
         report.dividends = matchForVerify(
-            .dividends, await walk { try await source.dividends(nextPagePath: $0) }, saved: saved, map: map, date: \.paidOn,
+            .dividends, dividends, saved: saved, map: map, date: \.paidOn,
             type: \.type, statementKeys: { _ in [] }, accountId: accountId, now: now).endpoint
+        try dryRun(.dividends, dividends, date: \.paidOn, map: map, saved: saved, accountId: accountId, in: ctx,
+                   into: &report.dividends)
+        let transactions = await walk { try await source.transactions(nextPagePath: $0) }
         report.transactions = matchForVerify(
-            .transactions, await walk { try await source.transactions(nextPagePath: $0) }, saved: saved, map: map,
+            .transactions, transactions, saved: saved, map: map,
             date: \.dateTime, type: { $0.type }, statementKeys: { _ in [] }, accountId: accountId, now: now).endpoint
+        try dryRun(.transactions, transactions, date: \.dateTime, map: map, saved: saved, accountId: accountId, in: ctx,
+                   into: &report.transactions)
         return report
+    }
+
+    // The sync's decision on what the walk read, once the walk reaches back past the window's start or to the end
+    // of the history, as the sync's own reading does before it decides.
+    @MainActor
+    private static func dryRun<Item>(
+        _ endpoint: Trading212Endpoint, _ walk: Walk<Item>, date: (Item) -> Date, map: (Item) -> Mapped, saved: Saved,
+        accountId: UUID, in ctx: ModelContext, into report: inout VerifyReport.Endpoint
+    ) throws {
+        guard let stopBefore = saved.stopBefore(endpoint), walk.complete || walk.items.contains(where: { date($0) < stopBefore }),
+              let decision = try decide(endpoint, walk.items, date: date, map: map, saved: saved, accountId: accountId, in: ctx)
+        else { return }
+        report.syncWindowItems = decision.items
+        report.syncWindowAlreadySaved = decision.match.alreadySaved
+        report.syncWindowUnmatched = Dictionary(uniqueKeysWithValues: decision.match.unmatched.map { ($0.key.rawValue, $0.value) })
+        report.syncWindowChanged = decision.match.changed.count
+        report.syncWouldSave = decision.refused == nil ? decision.match.fresh.count : 0
+        report.syncRefuses = decision.refused != nil
     }
 
     struct Walk<Item> {

@@ -97,10 +97,7 @@ extension CoreLogic {
                 outcome.unfinished = "the saved events couldn't be read (\(error))"
                 return outcome
             }
-            guard let statementEnd = saved.statementEnd else { return outcome }
-            let newest = saved.events.filter { BrokerEventKind(rawValue: $0.kind).map(endpoint.kinds.contains) ?? false }
-                .map(\.occurredAt).max() ?? statementEnd
-            let stopBefore = newest.addingTimeInterval(-Double(overlapDays) * 86_400)
+            guard let stopBefore = saved.stopBefore(endpoint) else { return outcome }
 
             // Pages are read on from where a run cut short left off; the first page has no path.
             var items = cache[keyPath: resume]?.items ?? []
@@ -156,55 +153,24 @@ extension CoreLogic {
             // Fetched in full: whatever happens next, the next run reads from the top again.
             cache[keyPath: resume] = nil
 
-            var refusals = Set<Refusal>()
-            var seen = Set<String>()
-            var candidates: [Candidate] = []
-            // The last page reaches past the window: what lies beyond it is already saved.
-            for item in items where date(item) >= stopBefore {
-                switch map(item) {
-                case .event(let c):
-                    // Pages can shift while they're read, so an item can come twice.
-                    if seen.insert(c.importKey).inserted { candidates.append(c) }
-                case .refused(let r):
-                    refusals.insert(r)
-                }
-            }
-            guard refusals.isEmpty else {
-                outcome.refused = text(refusals)
-                return outcome
-            }
-
-            let ids = Set(candidates.map { BrokerEvents.recordId(accountId: accountId, importKey: $0.importKey) })
-            let byId: [UUID: BrokerEvent]
+            let decision: Decision
             do {
-                byId = Dictionary(try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { ids.contains($0.id) }))
-                    .map { ($0.id, $0) }) { first, _ in first }
+                // The statements' last event was there before the reading.
+                guard let decided = try decide(endpoint, items, date: date, map: map, saved: saved, accountId: accountId, in: ctx)
+                else { return outcome }
+                decision = decided
             } catch {
                 outcome.unfinished = "the saved events couldn't be read (\(error))"
                 return outcome
             }
-            let match = saved.match(candidates, kinds: endpoint.kinds, accountId: accountId, byId: byId, overlapEnd: statementEnd)
-            outcome.alreadySaved = match.byKey + match.byFingerprint
-            guard match.unmatched.isEmpty, match.changed.isEmpty else {
-                var why: [String] = []
-                if !match.unmatched.isEmpty {
-                    why.append("\(kindList(match.unmatched)) at or before the statements' last row "
-                        + "(\(Funds.dayRange(statementEnd...statementEnd))) match no row saved from them")
-                }
-                if !match.changed.isEmpty {
-                    why.append("\(match.changed.count) saved under the same key differ from what the API reports")
-                }
-                outcome.refused = why.joined(separator: "; ")
+            outcome.alreadySaved = decision.match.alreadySaved
+            if let refused = decision.refused {
+                outcome.refused = refused
                 return outcome
             }
-            // Saving needs euros: the phone has no ECB rates (D21).
-            let foreign = Set(match.fresh.map(\.0.currency)).subtracting([eur])
-            guard foreign.isEmpty else {
-                outcome.refused = text(Set(foreign.map(Refusal.foreignWallet)))
-                return outcome
-            }
-            guard !match.fresh.isEmpty else { return outcome }
-            for (c, key) in match.fresh {
+            let fresh = decision.match.fresh
+            guard !fresh.isEmpty else { return outcome }
+            for (c, key) in fresh {
                 ctx.insert(BrokerEvent(
                     id: BrokerEvents.recordId(accountId: accountId, importKey: c.importKey), account: account,
                     kind: c.kind.rawValue, occurredAt: c.occurredAt, instrumentKey: key, ticker: c.apiTicker, isin: c.isin,
@@ -218,9 +184,69 @@ extension CoreLogic {
                 outcome.refused = "couldn't be saved (\(error))"
                 return outcome
             }
-            outcome.inserted = match.fresh.count
-            outcome.transfers = match.fresh.filter(\.0.transfer).count
+            outcome.inserted = fresh.count
+            outcome.transfers = fresh.filter(\.0.transfer).count
             return outcome
+        }
+
+        // What a run makes of an endpoint's items once they're read, before saving anything. The verify tool's
+        // dry run is this same call.
+        struct Decision {
+            // Items in the window.
+            var items = 0
+            var match = Saved.Match()
+            // Nothing from the endpoint is saved, and why.
+            var refused: String?
+        }
+
+        // nil without statement events: the account isn't followed.
+        @MainActor
+        static func decide<Item>(
+            _ endpoint: Trading212Endpoint, _ items: [Item], date: (Item) -> Date, map: (Item) -> Mapped, saved: Saved,
+            accountId: UUID, in ctx: ModelContext
+        ) throws -> Decision? {
+            guard let statementEnd = saved.statementEnd, let stopBefore = saved.stopBefore(endpoint) else { return nil }
+            var decision = Decision()
+            var refusals = Set<Refusal>()
+            var seen = Set<String>()
+            var candidates: [Candidate] = []
+            // The last page reaches past the window: what lies beyond it is already saved.
+            for item in items where date(item) >= stopBefore {
+                decision.items += 1
+                switch map(item) {
+                case .event(let c):
+                    // Pages can shift while they're read, so an item can come twice.
+                    if seen.insert(c.importKey).inserted { candidates.append(c) }
+                case .refused(let r):
+                    refusals.insert(r)
+                }
+            }
+            guard refusals.isEmpty else {
+                decision.refused = text(refusals)
+                return decision
+            }
+
+            let ids = Set(candidates.map { BrokerEvents.recordId(accountId: accountId, importKey: $0.importKey) })
+            let byId = Dictionary(try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { ids.contains($0.id) }))
+                .map { ($0.id, $0) }) { first, _ in first }
+            let match = saved.match(candidates, kinds: endpoint.kinds, accountId: accountId, byId: byId, overlapEnd: statementEnd)
+            decision.match = match
+            guard match.unmatched.isEmpty, match.changed.isEmpty else {
+                var why: [String] = []
+                if !match.unmatched.isEmpty {
+                    why.append("\(kindList(match.unmatched)) at or before the statements' last row "
+                        + "(\(Funds.dayRange(statementEnd...statementEnd))) match no row saved from them")
+                }
+                if !match.changed.isEmpty {
+                    why.append("\(match.changed.count) saved under the same key differ from what the API reports")
+                }
+                decision.refused = why.joined(separator: "; ")
+                return decision
+            }
+            // Saving needs euros: the phone has no ECB rates (D21).
+            let foreign = Set(match.fresh.map(\.0.currency)).subtracting([eur])
+            if !foreign.isEmpty { decision.refused = text(Set(foreign.map(Refusal.foreignWallet))) }
+            return decision
         }
 
         // MARK: - Mapping
@@ -322,6 +348,15 @@ extension CoreLogic {
                 statementEnd = events.filter { $0.source == BrokerEvents.statementSource }.map(\.occurredAt).max()
             }
 
+            // How far back a run reads an endpoint: a week before the newest saved event of its kinds. nil before
+            // any statement.
+            func stopBefore(_ endpoint: Trading212Endpoint) -> Date? {
+                guard let statementEnd else { return nil }
+                let newest = events.filter { BrokerEventKind(rawValue: $0.kind).map(endpoint.kinds.contains) ?? false }
+                    .map(\.occurredAt).max() ?? statementEnd
+                return newest.addingTimeInterval(-Double(overlapDays) * 86_400)
+            }
+
             func key(of c: Candidate) -> String? {
                 c.apiTicker.map { resolver.key(apiTicker: $0, isin: c.isin) }
             }
@@ -346,6 +381,8 @@ extension CoreLogic {
                 var byFingerprint = 0
                 var unmatched: [BrokerEventKind: Int] = [:]
                 var changed: [String] = []
+
+                var alreadySaved: Int { byKey + byFingerprint }
             }
 
             // By key first (an event saved under the item's key or id, from an earlier run or a
