@@ -340,8 +340,8 @@ extension CoreLogic {
             }
 
             // By key first (an event saved under the item's key or id, from an earlier run or a
-            // statement whose ID is the API's reference), then by fingerprint against statement rows
-            // for items up to `overlapEnd`; items after it are new.
+            // statement whose ID is the API's reference), then by fingerprint against statement rows,
+            // whatever its time. What matches neither is new after the overlap and unmatched inside it.
             func match(
                 _ candidates: [Candidate], kinds: Set<BrokerEventKind>, accountId: UUID, byId: [UUID: BrokerEvent],
                 overlapEnd: Date
@@ -355,18 +355,22 @@ extension CoreLogic {
                         } else {
                             result.changed.append(c.importKey)
                         }
-                    } else if c.occurredAt <= overlapEnd {
-                        if let print = fingerprint(of: c), let left = unclaimed[print], left > 0 {
-                            unclaimed[print] = left - 1
-                            result.byFingerprint += 1
-                        } else {
-                            result.unmatched[c.kind, default: 0] += 1
-                        }
+                    } else if let print = fingerprint(of: c), let left = unclaimed[print], left > 0 {
+                        unclaimed[print] = left - 1
+                        result.byFingerprint += 1
+                    } else if Saved.inOverlap(c, end: overlapEnd) {
+                        result.unmatched[c.kind, default: 0] += 1
                     } else {
                         result.fresh.append((c, key(of: c)))
                     }
                 }
                 return result
+            }
+
+            // Up to the statements' last row. A dividend is matched by its UTC day and may be dated
+            // midnight, so only one paid on an earlier day is surely in them.
+            static func inOverlap(_ c: Candidate, end: Date) -> Bool {
+                c.kind == .dividend ? Funds.dayStart(c.occurredAt) < Funds.dayStart(end) : c.occurredAt <= end
             }
         }
 

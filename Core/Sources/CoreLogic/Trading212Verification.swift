@@ -123,7 +123,7 @@ extension CoreLogic.Trading212Sync {
     }
 
     // By key, then by a statement's key form, then by fingerprint for the rest, each statement row
-    // matched once. Items after the statements' last row are only counted.
+    // matched once. Items after the statements' last row that match nothing are only counted.
     private static func matchForVerify<Item>(
         _ endpoint: Trading212Endpoint, _ walk: Walk<Item>, saved: Saved, map: (Item) -> Mapped, date: (Item) -> Date,
         type: (Item) -> String?, statementKeys: (Item) -> [(form: String, key: String)], accountId: UUID, now: Date
@@ -155,11 +155,6 @@ extension CoreLogic.Trading212Sync {
                 continue
             }
             guard seen.insert(c.importKey).inserted else { continue }
-            guard c.occurredAt <= end else {
-                // Saving one needs euros.
-                if c.currency == eur { report.newerThanStatements += 1 } else { report.refused += 1 }
-                continue
-            }
             if let event = statementByKey[c.importKey], !claimed.contains(event.importKey) {
                 claimed.insert(event.importKey)
                 matched.insert(c.importKey)
@@ -180,14 +175,20 @@ extension CoreLogic.Trading212Sync {
             guard let i = unclaimed.firstIndex(where: { $0.0 == print }) else { return nil }
             return unclaimed.remove(at: i).1
         }
+        // As the sync does: a fingerprint whatever the time, then the overlap decides.
         var unmatched: [Candidate] = []
         for c in pending {
             if let print = saved.fingerprint(of: c), let key = claim(print) {
                 claimed.insert(key)
                 matched.insert(c.importKey)
                 report.matchedByFingerprint += 1
-            } else {
+            } else if Saved.inOverlap(c, end: end) {
                 unmatched.append(c)
+            } else if c.currency == eur {
+                report.newerThanStatements += 1
+            } else {
+                // Saving one needs euros.
+                report.refused += 1
             }
         }
         let left = Set(unclaimed.map(\.0))
