@@ -78,7 +78,8 @@ struct StockView: View {
         .navigationBarTitleDisplayMode(.inline)
         .overlay {
             if loaded, detail == nil {
-                ContentUnavailableView("No Such Stock", systemImage: "chart.line.uptrend.xyaxis",
+                ContentUnavailableView(problem == nil ? "No Such Stock" : "Can’t Work Out This Stock",
+                                       systemImage: "chart.line.uptrend.xyaxis",
                                        description: Text(problem ?? "The account no longer holds this stock."))
             }
         }
@@ -99,7 +100,7 @@ struct StockView: View {
                   from > FX.startOfUTCDay(first) else { return nil }
             return (from, first)
         }()
-        if points.count >= 2 || yearFetch != .idle {
+        if points.count >= 2 || yearFetch != .idle || detail.seriesProblem != nil {
             Section {
                 if points.count >= 2 {
                     ValueChart(series: points)
@@ -125,6 +126,9 @@ struct StockView: View {
                     }
                     if case .note(let note) = yearFetch {
                         Text(note)
+                    }
+                    if let problem = detail.seriesProblem {
+                        Text("No chart: \(problem).")
                     }
                 }
             }
