@@ -171,6 +171,45 @@ final class Trading212SyncTests: XCTestCase {
         XCTAssertEqual(try apiEvents(ctx).map(\.importKey), ["t212:v1:div:div-8"])
     }
 
+    // The statements end with a 0.90 dividend of ZZA on 21 January.
+    private func endWithADividend(_ ctx: ModelContext, _ account: Account) throws {
+        let key = "t212:v1:dividend:2030-01-21T10:00:00:ZZA:2.5:EUR0.9#1"
+        ctx.insert(BrokerEvent(
+            id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: key), account: account, kind: "dividend",
+            occurredAt: F.at("2030-01-21T10:00:00Z"), instrumentKey: "ZZA", ticker: "ZZA", isin: F.isinA, units: 2.5,
+            amount: F.d("0.90"), currency: "EUR", amountEur: F.d("0.90"), source: "statement", importKey: key))
+        try ctx.save()
+    }
+
+    // On the statements' last day the same stock's dividend is unmatched only because its amount
+    // differs: it may be that row, so nothing is saved.
+    func test_aDividendOnTheLastDayWhoseStockHasAnUnmatchedStatementDividend_isRefused() async throws {
+        let fake = FakeTrading212(dividends: ["": F.page([F.dividend("div-9", "2030-01-21T14:00:00Z", amount: "0.95")])])
+        let (ctx, account) = try setUp(fake)
+        try endWithADividend(ctx, account)
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertEqual(outcome.endpoint(.dividends)?.refused,
+                       "1 dividend at or before the statements' last row (21 Jan) match no row saved from them")
+        XCTAssertTrue(try apiEvents(ctx).isEmpty)
+    }
+
+    func test_aMidnightDividendOfAnotherStockOnTheLastDay_isStillNew() async throws {
+        let fake = FakeTrading212(dividends: ["": F.page([
+            F.dividend("div-9", "2030-01-21T14:00:00Z", amount: "0.90"),
+            F.dividend("div-7", "2030-01-21T00:00:00Z", ticker: "ZZB_US_EQ", isin: F.isinB, amount: "1.10"),
+        ])])
+        let (ctx, account) = try setUp(fake)
+        try endWithADividend(ctx, account)
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertEqual(outcome.endpoint(.dividends)?.alreadySaved, 1)
+        XCTAssertEqual(outcome.endpoint(.dividends)?.inserted, 1)
+        XCTAssertEqual(try apiEvents(ctx).map(\.importKey), ["t212:v1:div:div-7"])
+    }
+
     func test_aUSDWalletItem_isRefusedWithTheImportAStatementMessage() async throws {
         let fake = FakeTrading212(
             orders: ["": F.page([F.fill("8000000002", "2030-01-25T15:00:00Z", units: "1", net: "-50", wallet: "USD")])],
