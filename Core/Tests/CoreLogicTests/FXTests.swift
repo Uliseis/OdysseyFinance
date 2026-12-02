@@ -158,4 +158,49 @@ final class FXTests: XCTestCase {
         XCTAssertEqual(result.skipped, 1)
         XCTAssertNil(tx.amountEur)
     }
+
+    // MARK: - Picker day ⇄ stored UTC day
+
+    private let madrid = TimeZone(identifier: "Europe/Madrid")!
+    private let losAngeles = TimeZone(identifier: "America/Los_Angeles")!
+
+    private func components(_ date: Date, in zone: TimeZone) -> DateComponents {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = zone
+        return cal.dateComponents([.year, .month, .day, .hour], from: date)
+    }
+
+    private func local(_ y: Int, _ m: Int, _ d: Int, _ hour: Int, _ minute: Int, in zone: TimeZone) -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = zone
+        return cal.date(from: DateComponents(year: y, month: m, day: d, hour: hour, minute: minute))!
+    }
+
+    // Just after midnight in Madrid the instant is still the previous day in UTC.
+    func testDayPickedJustAfterLocalMidnightIsThatUTCDay() {
+        let picked = local(2030, 3, 10, 0, 30, in: madrid)
+        XCTAssertEqual(FX.startOfUTCDay(picked), day("2030-03-09"), "the instant alone reads as the day before")
+        XCTAssertEqual(FX.utcDay(ofLocal: picked, in: madrid), day("2030-03-10"))
+        XCTAssertEqual(FX.utcDay(ofLocal: local(2030, 3, 10, 23, 45, in: madrid), in: madrid), day("2030-03-10"))
+    }
+
+    // West of UTC a stored UTC midnight is the evening before on the local clock.
+    func testStoredUTCDayShowsAsTheSameLocalDayWestOfUTC() {
+        let stored = day("2030-03-10")
+        XCTAssertEqual(components(stored, in: losAngeles).day, 9, "shown as is, it reads as the day before")
+        let shown = components(FX.localDay(ofUTC: stored, in: losAngeles), in: losAngeles)
+        XCTAssertEqual([shown.year, shown.month, shown.day, shown.hour], [2030, 3, 10, 0])
+    }
+
+    func testStoredDayRoundTripsThroughThePicker() {
+        let stored = day("2030-10-27")  // the day Madrid's clocks go back
+        for zone in [madrid, losAngeles, TimeZone(identifier: "Pacific/Kiritimati")!] {
+            let shown = FX.localDay(ofUTC: stored, in: zone)
+            XCTAssertEqual(FX.utcDay(ofLocal: shown, in: zone), stored, zone.identifier)
+            // A day stored at another hour, from before days were pinned, lands on its own day.
+            XCTAssertEqual(
+                FX.utcDay(ofLocal: FX.localDay(ofUTC: stored.addingTimeInterval(15 * 3600), in: zone), in: zone),
+                stored, zone.identifier)
+        }
+    }
 }
