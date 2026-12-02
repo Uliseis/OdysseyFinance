@@ -206,7 +206,8 @@ final class FundPriceClientsTests: XCTestCase {
         let req = EODHDClient(apiKey: key).makeSearchRequest(isin: isin)
         XCTAssertEqual(req.url?.host, "eodhd.com")
         XCTAssertEqual(req.url?.path, "/api/search/ZZ0000000A00")
-        XCTAssertEqual(query(req), ["api_token": key, "fmt": "json"])
+        XCTAssertEqual(query(req), ["api_token": key, "fmt": "json", "limit": "50"],
+                       "the default 15 rows could leave out the listing wanted")
         XCTAssertEqual(req.url!.absoluteString.components(separatedBy: key).count, 2)
     }
 
@@ -339,6 +340,39 @@ final class FundPriceClientsTests: XCTestCase {
         ]
         """.utf8)
         XCTAssertEqual(try EODHDClient.decodeListing(json, isin: "ZZ0000000S01", currency: "CHF").symbol, "ZZW.SW")
+        XCTAssertEqual(try EODHDClient.decodeListing(json, isin: "ZZ0000000S01", currency: "USD").symbol, "ZZA.US")
+    }
+
+    func testEODHDListingTakesThePrimaryListingAfterTheExchangePreference() throws {
+        let json = Data("""
+        [
+          {"Code":"ZZP","Exchange":"PA","Currency":"EUR","ISIN":"ZZ0000000S01","isPrimary":true},
+          {"Code":"ZZF","Exchange":"F","Currency":"EUR","ISIN":"ZZ0000000S01","isPrimary":false},
+          {"Code":"ZZX","Exchange":"SW","Currency":"CHF","ISIN":"ZZ0000000S01","isPrimary":false},
+          {"Code":"ZZY","Exchange":"VX","Currency":"CHF","ISIN":"ZZ0000000S01","isPrimary":true},
+          {"Code":"ZZA","Exchange":"US","Currency":"USD","ISIN":"ZZ0000000S01"},
+          {"Code":"ZZB","Exchange":"US","Currency":"USD","ISIN":"ZZ0000000S01","isPrimary":true}
+        ]
+        """.utf8)
+        func symbol(_ currency: String) throws -> String {
+            try EODHDClient.decodeListing(json, isin: "ZZ0000000S01", currency: currency).symbol
+        }
+        XCTAssertEqual(try symbol("EUR"), "ZZF.F", "the exchange preference comes first")
+        XCTAssertEqual(try symbol("CHF"), "ZZY.VX")
+        XCTAssertEqual(try symbol("USD"), "ZZB.US")
+    }
+
+    // The fund lookup reads the same rows: a flag it doesn't use mustn't fail it.
+    func testEODHDSearchReadsAnIsPrimaryThatIsntABooleanAsNotPrimary() throws {
+        let json = Data("""
+        [
+          {"Code":"0P0000ZZZB","Exchange":"EUFUND","Name":"Example Fund","Currency":"EUR","ISIN":"ZZ0000000A00","isPrimary":"yes"},
+          {"Code":"ZZA","Exchange":"US","Currency":"USD","ISIN":"ZZ0000000S01","isPrimary":1},
+          {"Code":"ZZB","Exchange":"US","Currency":"USD","ISIN":"ZZ0000000S01","isPrimary":null}
+        ]
+        """.utf8)
+        XCTAssertEqual(try EODHDClient.decodeSearch(json, isin: "ZZ0000000A00"),
+                       FundInfo(isin: "ZZ0000000A00", name: "Example Fund", currency: "EUR"))
         XCTAssertEqual(try EODHDClient.decodeListing(json, isin: "ZZ0000000S01", currency: "USD").symbol, "ZZA.US")
     }
 

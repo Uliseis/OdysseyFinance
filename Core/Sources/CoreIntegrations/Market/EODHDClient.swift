@@ -47,9 +47,11 @@ public struct EODHDClient: FundPriceSource, StockPriceSource, Sendable {
     func makeSearchRequest(isin: String) -> URLRequest {
         var comps = URLComponents(
             url: baseURL.appendingPathComponent("search/\(isin)"), resolvingAgainstBaseURL: false)!
+        // The default 15 rows could leave out the listing wanted for a widely listed ISIN.
         comps.queryItems = [
             URLQueryItem(name: "api_token", value: apiKey),
             URLQueryItem(name: "fmt", value: "json"),
+            URLQueryItem(name: "limit", value: "50"),
         ]
         var req = URLRequest(url: comps.url!)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -169,20 +171,23 @@ public struct EODHDClient: FundPriceSource, StockPriceSource, Sendable {
     ]
 
     // A stock is listed on several exchanges, in several currencies, and can share its ISIN with a
-    // fund row; its prices are those of a listing in the currency the broker prices it in. Ties go
-    // by exchange, then code, so the same search always picks the same listing.
+    // fund row; its prices are those of a listing in the currency the broker prices it in. Past the
+    // exchange preference, the listing EODHD marks primary wins, then ties go by exchange and code,
+    // so the same search always picks the same listing.
     public static func decodeListing(_ data: Data, isin: String, currency: String) throws -> StockListing {
         let preferred = preferredExchanges[currency] ?? []
-        func rank(_ listing: StockListing) -> (Int, String, String) {
-            (preferred.firstIndex(of: listing.exchange) ?? preferred.count, listing.exchange, listing.code)
+        typealias Candidate = (listing: StockListing, primary: Bool)
+        func rank(_ c: Candidate) -> (Int, Int, String, String) {
+            (preferred.firstIndex(of: c.listing.exchange) ?? preferred.count, c.primary ? 0 : 1,
+             c.listing.exchange, c.listing.code)
         }
-        let listings = try decodeSearchRows(data).compactMap { row -> StockListing? in
+        let candidates = try decodeSearchRows(data).compactMap { row -> Candidate? in
             guard row.ISIN == isin, row.Currency == currency, let code = row.Code, let exchange = row.Exchange,
                   !code.isEmpty, exchange != "EUFUND" else { return nil }
-            return StockListing(code: code, exchange: exchange)
+            return (StockListing(code: code, exchange: exchange), row.isPrimary == true)
         }
-        guard let best = listings.min(by: { rank($0) < rank($1) }) else { throw FundPriceError.notFound }
-        return best
+        guard let best = candidates.min(by: { rank($0) < rank($1) }) else { throw FundPriceError.notFound }
+        return best.listing
     }
 
     private static func decodeSearchRows(_ data: Data) throws -> [SearchRow] {
@@ -217,5 +222,19 @@ public struct EODHDClient: FundPriceSource, StockPriceSource, Sendable {
         let Name: String?
         let Currency: String?
         let ISIN: String?
+        // Anything but a boolean reads as not primary: the fund lookup reads these rows too.
+        let isPrimary: Bool?
+
+        private enum CodingKeys: String, CodingKey { case Code, Exchange, Name, Currency, ISIN, isPrimary }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            Code = try c.decodeIfPresent(String.self, forKey: .Code)
+            Exchange = try c.decodeIfPresent(String.self, forKey: .Exchange)
+            Name = try c.decodeIfPresent(String.self, forKey: .Name)
+            Currency = try c.decodeIfPresent(String.self, forKey: .Currency)
+            ISIN = try c.decodeIfPresent(String.self, forKey: .ISIN)
+            isPrimary = try? c.decodeIfPresent(Bool.self, forKey: .isPrimary)
+        }
     }
 }
