@@ -152,7 +152,8 @@ final class Trading212VerificationTests: XCTestCase {
     }
 
     // A limit buy's statement row is timed when the order was placed, minutes before the API's fill, inside the
-    // sync's window. The report counts what the sync itself would do there, not only how the whole history matches.
+    // sync's window. The report counts what the sync itself would do there, not only how the whole history matches:
+    // before the sync matched by the row's ID, this window had the buy unmatched and refused the sale.
     func test_theSyncsOwnWindow_isCounted_forALimitBuyTimedWhenPlaced() async throws {
         let (ctx, account) = try setUp()
         let key = "t212:v1:EOF8000000050"
@@ -172,10 +173,26 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertEqual(orders.unmatched, [:])
         XCTAssertEqual(orders.newerThanStatements, 1)
         XCTAssertEqual(orders.syncWindowItems, 2)
-        XCTAssertEqual(orders.syncWindowAlreadySaved, 0)
-        XCTAssertEqual(orders.syncWindowUnmatched, ["buy": 1])
+        XCTAssertEqual(orders.syncWindowAlreadySaved, 1)
+        XCTAssertEqual(orders.syncWindowUnmatched, [:])
         XCTAssertEqual(orders.syncWindowChanged, 0)
-        XCTAssertEqual(orders.syncWouldSave, 0)
-        XCTAssertEqual(orders.syncRefuses, true)
+        XCTAssertEqual(orders.syncWouldSave, 1)
+        XCTAssertEqual(orders.syncRefuses, false)
+    }
+
+    // A row the fill's ID names with other units is a change, in the whole history as in the sync's window.
+    func test_aFillWhoseStatementRowDiffers_isCountedAsChanged() async throws {
+        let (ctx, account) = try setUp()
+        let fake = FakeTrading212(orders: ["": F.page([
+            F.fill("8000000004", "2030-02-01T06:00:00Z", side: "BUY", type: "STOCK_SPLIT", units: "45", net: "0"),
+            F.fill("8000000003", "2030-02-01T06:00:00Z", side: "SELL", type: "STOCK_SPLIT", units: "4.5", net: "0"),
+            F.fill("0000000778", "2030-01-29T10:00:00Z", units: "1.5", net: "-41.00"),
+        ])])
+        let report = try await Sync.verify(account: account, source: fake, in: ctx, now: now) { _ in }
+
+        XCTAssertEqual(report.orders.changed, 1)
+        XCTAssertEqual(report.orders.matchedByStatementKeyForm, [:])
+        XCTAssertEqual(report.orders.syncWindowChanged, 1)
+        XCTAssertEqual(report.orders.syncRefuses, true)
     }
 }

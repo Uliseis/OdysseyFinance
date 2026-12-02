@@ -121,6 +121,134 @@ final class Trading212SyncTests: XCTestCase {
         XCTAssertEqual(try apiEvents(ctx).count, 4)
     }
 
+    // A statement trade of ZZA keyed as the import keys it: its ID is "EOF" and the API's fill id.
+    private func addStatementTrade(_ ctx: ModelContext, _ account: Account, _ kind: BrokerEventKind, _ when: String,
+                                   units: String, amount: String, id: String) throws {
+        let key = "t212:v1:\(id)"
+        ctx.insert(BrokerEvent(
+            id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: key), account: account, kind: kind.rawValue,
+            occurredAt: F.at(when), instrumentKey: "ZZA", ticker: "ZZA", isin: F.isinA, units: F.d(units), amount: F.d(amount),
+            currency: "EUR", amountEur: F.d(amount), source: "statement", importKey: key))
+        try ctx.save()
+    }
+
+    // A limit buy's statement row is timed when the order was placed and its API fill when it filled, minutes
+    // later, inside the window: the row's ID names the fill, so the sale after the statements is still saved.
+    func test_aLimitBuyFilledMinutesAfterItsStatementRow_isMatchedByTheStatementsID_andANewerSaleIsSaved() async throws {
+        let fake = FakeTrading212(orders: ["": F.page([
+            F.fill("8000000021", "2030-01-28T16:00:00Z", side: "SELL", units: "1", net: "45.00"),
+            F.fill("8000000020", "2030-01-18T10:06:40Z", units: "1.5", net: "-60.00"),
+        ])])
+        let (ctx, account) = try setUp(fake)
+        try addStatementTrade(ctx, account, .buy, "2030-01-18T10:00:00Z", units: "1.5", amount: "-60.00", id: "EOF8000000020")
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        let orders = try XCTUnwrap(outcome.endpoint(.orders))
+        XCTAssertNil(orders.refused)
+        XCTAssertEqual(orders.alreadySaved, 1)
+        XCTAssertEqual(orders.inserted, 1)
+        XCTAssertEqual(try apiEvents(ctx).map(\.importKey), ["t212:v1:fill:8000000021"])
+
+        let again = await run(fake, account, ctx, cache: &cache)
+        XCTAssertNil(again.endpoint(.orders)?.refused)
+        XCTAssertEqual(again.inserted, 0)
+    }
+
+    func test_aMarketFillASecondOffItsStatementRow_isMatchedByTheStatementsID() async throws {
+        let fake = FakeTrading212(orders: ["": F.page([F.fill("8000000022", "2030-01-18T10:00:01Z", units: "2", net: "-80.00")])])
+        let (ctx, account) = try setUp(fake)
+        try addStatementTrade(ctx, account, .buy, "2030-01-18T10:00:00Z", units: "2", amount: "-80.00", id: "EOF8000000022")
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertNil(outcome.endpoint(.orders)?.refused)
+        XCTAssertEqual(outcome.endpoint(.orders)?.alreadySaved, 1)
+        XCTAssertTrue(try apiEvents(ctx).isEmpty)
+    }
+
+    // The row the fill's ID names is that fill, so other units or cash is a change, never a new trade.
+    func test_aFillWhoseStatementRowHasOtherUnitsOrCash_refusesItsEndpointAsChanged() async throws {
+        func orders(units: String, net: String) async throws -> Sync.EndpointOutcome? {
+            let fake = FakeTrading212(orders: ["": F.page([
+                F.fill("8000000021", "2030-01-28T16:00:00Z", side: "SELL", units: "1", net: "45.00"),
+                F.fill("8000000020", "2030-01-18T10:06:40Z", units: units, net: net),
+            ])])
+            let (ctx, account) = try setUp(fake)
+            try addStatementTrade(ctx, account, .buy, "2030-01-18T10:00:00Z", units: "1.5", amount: "-60.00", id: "EOF8000000020")
+            var cache = CoreLogic.Trading212Cache()
+            let outcome = await run(fake, account, ctx, cache: &cache).endpoint(.orders)
+            XCTAssertTrue(try apiEvents(ctx).isEmpty)
+            return outcome
+        }
+        let message = "1 saved under the same key or statement ID differ from what the API reports"
+        let units = try await orders(units: "1.6", net: "-60.00")
+        XCTAssertEqual(units?.refused, message)
+        XCTAssertEqual(units?.inserted, 0)
+        let cash = try await orders(units: "1.5", net: "-60.01")
+        XCTAssertEqual(cash?.refused, message)
+        XCTAssertEqual(cash?.inserted, 0)
+    }
+
+    // The import saves a split leg with no cash, whatever market value the statement prints in Total, and the
+    // API's legs carry none either: a leg is the row its ID names by kind and units. Seconds after the statements'
+    // last row, the legs would otherwise be saved a second time.
+    func test_aSplitsFills_matchTheImportedLegsTheirIDsName() async throws {
+        typealias S = Trading212Statement
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        try CoreLogic.BrokerEvents.importStatements(
+            csvs: [S.csv(S.newer, [S.deposit, S.buyEur, S.splitClose, S.splitOpen])], ecbRates: [], into: account, in: ctx,
+            now: now)
+        let fake = FakeTrading212(orders: ["": F.page([
+            F.fill("0000000004", "2030-02-01T06:00:05Z", side: "BUY", type: "STOCK_SPLIT", units: "25", net: "0", wallet: "USD"),
+            F.fill("0000000003", "2030-02-01T06:00:05Z", side: "SELL", type: "STOCK_SPLIT", units: "-2.5", net: "0", wallet: "USD"),
+        ])])
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertNil(outcome.endpoint(.orders)?.refused)
+        XCTAssertEqual(outcome.endpoint(.orders)?.alreadySaved, 2)
+        XCTAssertEqual(outcome.endpoint(.orders)?.inserted, 0)
+        XCTAssertTrue(try apiEvents(ctx).isEmpty)
+    }
+
+    // A leg's cash isn't compared: one saved with the market value a statement prints is still the leg its ID names.
+    func test_aSplitLegFoundByItsID_isComparedByKindAndUnitsOnly() async throws {
+        let fake = FakeTrading212(orders: ["": F.page([
+            F.fill("8000000027", "2030-01-18T06:00:05Z", side: "BUY", type: "STOCK_SPLIT", units: "25", net: "0"),
+            F.fill("8000000026", "2030-01-18T06:00:05Z", side: "SELL", type: "STOCK_SPLIT", units: "2.5", net: "0"),
+        ])])
+        let (ctx, account) = try setUp(fake)
+        try addStatementTrade(ctx, account, .splitClose, "2030-01-18T06:00:00Z", units: "2.5", amount: "120.00", id: "EOF8000000026")
+        try addStatementTrade(ctx, account, .splitOpen, "2030-01-18T06:00:00Z", units: "25", amount: "120.00", id: "EOF8000000027")
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertNil(outcome.endpoint(.orders)?.refused)
+        XCTAssertEqual(outcome.endpoint(.orders)?.alreadySaved, 2)
+        XCTAssertTrue(try apiEvents(ctx).isEmpty)
+    }
+
+    // A row claimed through its ID leaves the fingerprint pool: another fill with the row's fingerprint matches
+    // nothing, so the endpoint is refused rather than that trade never being saved.
+    func test_aStatementRowClaimedByItsID_isntAlsoClaimedByAnotherFillsFingerprint() async throws {
+        let fake = FakeTrading212(orders: ["": F.page([
+            F.fill("8000000025", "2030-01-28T16:00:00Z", side: "SELL", units: "1", net: "45.00"),
+            F.fill("8000000023", "2030-01-18T10:00:01Z", units: "1", net: "-40.00"),
+            F.fill("8000000024", "2030-01-18T10:00:00Z", units: "1", net: "-40.00"),
+        ])])
+        let (ctx, account) = try setUp(fake)
+        try addStatementTrade(ctx, account, .buy, "2030-01-18T10:00:00Z", units: "1", amount: "-40.00", id: "EOF8000000023")
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        let orders = try XCTUnwrap(outcome.endpoint(.orders))
+        XCTAssertEqual(orders.refused, "1 buy at or before the statements' last row (21 Jan) match no row saved from them")
+        XCTAssertEqual(orders.alreadySaved, 1)
+        XCTAssertTrue(try apiEvents(ctx).isEmpty)
+    }
+
     func test_anOverlapItemThatMatchesNothing_savesNothingFromItsEndpoint_andNamesTheKinds() async throws {
         let fake = FakeTrading212(
             orders: ["": F.page([

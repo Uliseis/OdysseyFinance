@@ -4,13 +4,14 @@ import CoreModel
 import CoreIntegrations
 
 extension CoreLogic {
-    // A Trading 212 account's history from the API, once its statements are imported (D23). Each
+    // A Trading 212 account's history from the API, once its statements are imported (D23, D25). Each
     // endpoint (orders, dividends, cash movements) is read newest first, back to a week before the
-    // newest event saved of its kinds. An item after the statements' last event is saved under its
-    // API key; one at or before it must already be saved, by key or by fingerprint against a
-    // statement row, or nothing from that endpoint is saved and the kinds are named, so nothing is
-    // ever counted twice. Each endpoint saves at once at the end; one cut short keeps what it fetched
-    // in the cache and goes on from there next time.
+    // newest event saved of its kinds. An item is first matched to a saved event: by key, as the
+    // statement row whose ID names it, or by fingerprint against a statement row. One that matches
+    // nothing is saved under its API key after the statements' last event; at or before it, nothing
+    // from that endpoint is saved and the kinds are named, so nothing is ever counted twice. Each
+    // endpoint saves at once at the end; one cut short keeps what it fetched in the cache and goes on
+    // from there next time.
     public enum Trading212Sync {
         public struct EndpointOutcome: Equatable, Sendable {
             public let endpoint: Trading212Endpoint
@@ -229,16 +230,16 @@ extension CoreLogic {
             let ids = Set(candidates.map { BrokerEvents.recordId(accountId: accountId, importKey: $0.importKey) })
             let byId = Dictionary(try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { ids.contains($0.id) }))
                 .map { ($0.id, $0) }) { first, _ in first }
-            let match = saved.match(candidates, kinds: endpoint.kinds, accountId: accountId, byId: byId, overlapEnd: statementEnd)
+            let match = saved.match(candidates, kinds: endpoint.kinds, accountId: accountId, byId: byId)
             decision.match = match
             guard match.unmatched.isEmpty, match.changed.isEmpty else {
                 var why: [String] = []
                 if !match.unmatched.isEmpty {
-                    why.append("\(kindList(match.unmatched)) at or before the statements' last row "
+                    why.append("\(kindList(match.unmatchedKinds)) at or before the statements' last row "
                         + "(\(Funds.dayRange(statementEnd...statementEnd))) match no row saved from them")
                 }
                 if !match.changed.isEmpty {
-                    why.append("\(match.changed.count) saved under the same key differ from what the API reports")
+                    why.append("\(match.changed.count) saved under the same key or statement ID differ from what the API reports")
                 }
                 decision.refused = why.joined(separator: "; ")
                 return decision
@@ -264,6 +265,9 @@ extension CoreLogic {
             var currency = eur
             let importKey: String
             var transfer = false
+            // The keys a statement saves this item's row under, with each form's name: a fill's row is keyed by
+            // Trading 212's ID, "EOF" and the fill's id (or its order's).
+            var statementKeys: [(form: String, key: String)] = []
         }
 
         enum Refusal: Hashable {
@@ -295,7 +299,8 @@ extension CoreLogic {
             return .event(Candidate(
                 kind: kind, occurredAt: second(f.filledAt), apiTicker: f.instrument.ticker, isin: f.instrument.isin,
                 name: f.instrument.name, units: abs(f.quantity), amount: amount, currency: trade ? f.walletCurrency : eur,
-                importKey: "t212:v1:fill:\(f.id)"))
+                importKey: "t212:v1:fill:\(f.id)",
+                statementKeys: [("EOF<fill id>", "t212:v1:EOF\(f.id)")] + (f.orderId.map { [("EOF<order id>", "t212:v1:EOF\($0)")] } ?? [])))
         }
 
         static func map(_ d: Trading212Dividend) -> Mapped {
@@ -367,58 +372,104 @@ extension CoreLogic {
                                          currency: c.currency, amountEur: c.currency == eur ? c.amount : nil, at: c.occurredAt)
             }
 
-            // Statement events of these kinds by fingerprint, each to be matched once.
-            func statementPrints(_ kinds: Set<BrokerEventKind>) -> [BrokerEvents.Fingerprint: Int] {
+            // Import keys of the statement events of these kinds by fingerprint, each to be claimed once.
+            func statementPrints(_ kinds: Set<BrokerEventKind>) -> [BrokerEvents.Fingerprint: [String]] {
                 events.filter { $0.source == BrokerEvents.statementSource }
-                    .compactMap(BrokerEvents.Fingerprint.init)
-                    .filter { kinds.contains($0.kind) }
-                    .reduce(into: [:]) { $0[$1, default: 0] += 1 }
+                    .compactMap { e in BrokerEvents.Fingerprint(e).map { ($0, e.importKey) } }
+                    .filter { kinds.contains($0.0.kind) }
+                    .reduce(into: [:]) { $0[$1.0, default: []].append($1.1) }
             }
 
             struct Match {
                 var fresh: [(Candidate, String?)] = []
                 var byKey = 0
+                // By a statement's key form, by form.
+                var byStatementKeyForm: [String: Int] = [:]
                 var byFingerprint = 0
-                var unmatched: [BrokerEventKind: Int] = [:]
+                // Covered by the statements and matched by nothing.
+                var unmatched: [Candidate] = []
                 var changed: [String] = []
+                // Import keys of the items found saved, and of the statement rows claimed.
+                var matched = Set<String>()
+                var claimed = Set<String>()
+                // Import keys of the statement rows of these kinds left unclaimed, by fingerprint.
+                var unclaimed: [BrokerEvents.Fingerprint: [String]] = [:]
 
-                var alreadySaved: Int { byKey + byFingerprint }
+                var alreadySaved: Int { byKey + byStatementKeyForm.values.reduce(0, +) + byFingerprint }
+                var unmatchedKinds: [BrokerEventKind: Int] { unmatched.reduce(into: [:]) { $0[$1.kind, default: 0] += 1 } }
             }
 
-            // By key first (an event saved under the item's key or id, from an earlier run or a
-            // statement whose ID is the API's reference), then by fingerprint against statement rows,
-            // whatever its time. Once every item has had its match, what matched neither is unmatched
-            // where the statements cover it and new after them.
-            func match(
-                _ candidates: [Candidate], kinds: Set<BrokerEventKind>, accountId: UUID, byId: [UUID: BrokerEvent],
-                overlapEnd: Date
-            ) -> Match {
+            // First by key, for every item: an event saved under its key or id (from an earlier run, or a statement
+            // whose ID is the API's reference), else the statement row its statement key form names, unless another
+            // item claimed it. A statement and the API time a fill differently (a limit order's row when it was
+            // placed), so the ID decides, never the time. Found by key with another kind, units or cash, it's
+            // changed. Then the rest by fingerprint against the statement rows left, whatever its time. Each
+            // statement row is claimed once. What matched nothing is unmatched where the statements cover it and
+            // new after them.
+            func match(_ candidates: [Candidate], kinds: Set<BrokerEventKind>, accountId: UUID, byId: [UUID: BrokerEvent]) -> Match {
                 var result = Match()
-                var unclaimed = statementPrints(kinds)
+                var pool = statementPrints(kinds)
+                func found(_ c: Candidate, as e: BrokerEvent) -> Bool {
+                    if e.source == BrokerEvents.statementSource, result.claimed.insert(e.importKey).inserted,
+                       let print = BrokerEvents.Fingerprint(e) {
+                        pool[print]?.removeAll { $0 == e.importKey }
+                        if pool[print]?.isEmpty == true { pool[print] = nil }
+                    }
+                    guard Self.same(e, c) else {
+                        result.changed.append(c.importKey)
+                        return false
+                    }
+                    result.matched.insert(c.importKey)
+                    return true
+                }
                 var left: [Candidate] = []
                 for c in candidates {
-                    if let existing = byKey[c.importKey] ?? byId[BrokerEvents.recordId(accountId: accountId, importKey: c.importKey)] {
-                        if existing.kind == c.kind.rawValue, existing.amount == c.amount, existing.units == c.units {
-                            result.byKey += 1
-                        } else {
-                            result.changed.append(c.importKey)
-                        }
-                    } else if let print = fingerprint(of: c), let count = unclaimed[print], count > 0 {
-                        unclaimed[print] = count - 1
-                        result.byFingerprint += 1
+                    if let e = byKey[c.importKey] ?? byId[BrokerEvents.recordId(accountId: accountId, importKey: c.importKey)] {
+                        if found(c, as: e) { result.byKey += 1 }
+                    } else if let (form, row) = statementRow(of: c, claimed: result.claimed) {
+                        if found(c, as: row) { result.byStatementKeyForm[form, default: 0] += 1 }
                     } else {
                         left.append(c)
                     }
                 }
-                let unmatchedDividends = Set(unclaimed.filter { $0.value > 0 && $0.key.kind == .dividend }.map { DividendDay($0.key.key, $0.key.day) })
+                var notMatched: [Candidate] = []
                 for c in left {
-                    if covered(c, end: overlapEnd, unmatchedDividends: unmatchedDividends) {
-                        result.unmatched[c.kind, default: 0] += 1
+                    guard let print = fingerprint(of: c), let key = pool[print]?.first else {
+                        notMatched.append(c)
+                        continue
+                    }
+                    pool[print]?.removeFirst()
+                    if pool[print]?.isEmpty == true { pool[print] = nil }
+                    result.claimed.insert(key)
+                    result.matched.insert(c.importKey)
+                    result.byFingerprint += 1
+                }
+                result.unclaimed = pool
+                let end = statementEnd ?? .distantPast
+                let unmatchedDividends = Set(pool.keys.filter { $0.kind == .dividend }.map { DividendDay($0.key, $0.day) })
+                for c in notMatched {
+                    if covered(c, end: end, unmatchedDividends: unmatchedDividends) {
+                        result.unmatched.append(c)
                     } else {
                         result.fresh.append((c, key(of: c)))
                     }
                 }
                 return result
+            }
+
+            // The statement row one of the item's statement key forms names, first form first, unless claimed.
+            private func statementRow(of c: Candidate, claimed: Set<String>) -> (form: String, event: BrokerEvent)? {
+                for (form, key) in c.statementKeys {
+                    if let e = byKey[key], e.source == BrokerEvents.statementSource, !claimed.contains(key) { return (form, e) }
+                }
+                return nil
+            }
+
+            // A split leg moves no cash (the import saves it with none, whatever market value the statement prints
+            // in Total), so only its kind and units are compared.
+            static func same(_ e: BrokerEvent, _ c: Candidate) -> Bool {
+                e.kind == c.kind.rawValue && e.units == c.units
+                    && (c.kind == .splitClose || c.kind == .splitOpen || e.amount == c.amount)
             }
 
             struct DividendDay: Hashable {
