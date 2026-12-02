@@ -450,9 +450,10 @@ public enum BridgeExecutor {
             let account = try investmentAccount(accountId, in: ctx)
             try requireDay(amount, at)
             let was = (amount: account.brokerCashAnchorEur, at: account.brokerCashAnchorAt)
-            // Pinned to the UTC day as CoreLogic stores it, so a replay reads as no change.
+            // Pinned to the UTC day as CoreLogic stores it and compared by that day as CoreLogic
+            // does, so a replay, or a day stored at another hour, reads as no change.
             let day = amount == nil ? nil : at.map(FX.startOfUTCDay)
-            guard was.amount != amount || was.at != day else {
+            guard was.amount != amount || was.at.map(FX.startOfUTCDay) != day else {
                 step.message = "Already \(anchorText(amount, day, "at the end of") ?? "without an anchor")"
                 return
             }
@@ -475,7 +476,7 @@ public enum BridgeExecutor {
             try requireDay(amount, at)
             let was = (amount: account.costBasisOpeningEur, at: account.costBasisOpeningAt)
             let day = amount == nil ? nil : at.map(FX.startOfUTCDay)
-            guard was.amount != amount || was.at != day else {
+            guard was.amount != amount || was.at.map(FX.startOfUTCDay) != day else {
                 step.message = "Already \(anchorText(amount, day, "before") ?? "without an opening")"
                 return
             }

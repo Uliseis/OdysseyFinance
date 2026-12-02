@@ -337,6 +337,27 @@ final class BridgeFundOpsTests: XCTestCase {
         XCTAssertEqual(s.funds.costBasisOpeningAt, BridgeFixture.utcDay(2030, 1, 1))
     }
 
+    // Core leaves the same figure on the same UTC day alone, so the preview mustn't promise a
+    // change (and an undo) for a day stored at another hour.
+    func test_theSameFigureOnTheSameUTCDay_isNoChange_forTheOpeningAndTheAnchor() throws {
+        let s = try store()
+        let storedAt = BridgeFixture.utcDay(2030, 1, 1).addingTimeInterval(12 * 3_600)
+        s.funds.costBasisOpeningAt = storedAt
+        s.funds.brokerCashAnchorEur = 300
+        s.funds.brokerCashAnchorAt = storedAt
+        try s.ctx.save()
+
+        for op in [BridgeOp.setCostBasisOpening(accountId: s.funds.id, amountEur: 1000, at: BridgeFixture.utcDay(2030, 1, 1)),
+                   .setBrokerCashAnchor(accountId: s.funds.id, amountEur: 300, at: BridgeFixture.utcDay(2030, 1, 1))] {
+            let outcome = run([op], s)
+            XCTAssertEqual(outcome.ops.first?.status, .skipped, "\(op): \(outcome.ops)")
+            XCTAssertEqual(outcome.ops.first?.changes, [], "\(op)")
+            XCTAssertEqual(outcome.undo?.isEmpty, true, "\(op)")
+        }
+        XCTAssertEqual(s.funds.costBasisOpeningAt, storedAt)
+        XCTAssertEqual(s.funds.brokerCashAnchorAt, storedAt)
+    }
+
     func test_anAmountWithoutADay_isRefused_forTheOpeningAndTheAnchor() throws {
         let s = try store()
         for op in [BridgeOp.setCostBasisOpening(accountId: s.funds.id, amountEur: 1000, at: nil),
