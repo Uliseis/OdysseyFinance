@@ -97,10 +97,12 @@ extension CoreLogic.InvestmentRefresh {
 
     // The history follows only the account whose statements are imported, and only once it's turned
     // on in Settings (D23), after its value is saved; `accounts` is empty when it's off. The scopes
-    // the key lacked stay in the cache for the account's page.
+    // the key lacked stay in the cache for the account's page, and so do the ECB rates it values items
+    // in other wallets at and, while such a wallet holds cash, that cash (D26).
     @MainActor
     static func followTrading212(
-        _ accounts: [Account], run: inout Trading212Run, in ctx: ModelContext, now: Date, outcome: inout Outcome
+        _ accounts: [Account], run: inout Trading212Run, ecb: any ECBRateSource, in ctx: ModelContext, now: Date,
+        outcome: inout Outcome
     ) async {
         var scopes = run.missingScopes
         let following = accounts.filter { (try? CoreLogic.Trading212Sync.follows($0, in: ctx)) == true }
@@ -111,7 +113,7 @@ extension CoreLogic.InvestmentRefresh {
         } else if let account = following.first {
             let name = account.displayName
             let sync = await CoreLogic.Trading212Sync.run(
-                account: account, source: run.source, cache: &run.cache, store: run.store, in: ctx, now: now)
+                account: account, source: run.source, ecb: ecb, cache: &run.cache, store: run.store, in: ctx, now: now)
             scopes += sync.missingScopes
             if sync.inserted > 0 {
                 outcome.notices.append("\(name): \(count(sync.inserted, "new Trading 212 event")) from the API.")
@@ -124,9 +126,21 @@ extension CoreLogic.InvestmentRefresh {
                 if let unfinished = endpoint.unfinished {
                     outcome.notices.append("\(name): Trading 212 \(label) stopped early (\(unfinished)); the next refresh goes on.")
                 }
+                if endpoint.waiting > 0, let waitingFor = endpoint.waitingFor {
+                    outcome.notices.append("\(name): \(count(endpoint.waiting, "new Trading 212 event")) in \(label) "
+                        + "\(endpoint.waiting == 1 ? "waits" : "wait") for \(waitingFor); the next refresh goes on.")
+                }
                 if endpoint.transfers > 0 {
                     outcome.notices.append("\(name): Trading 212 reported \(count(endpoint.transfers, "transfer")), "
                         + "saved as money in or out; check it.")
+                }
+            }
+            if let events = try? CoreLogic.BrokerEvents.events(for: account, in: ctx),
+               let wallets = try? CoreLogic.Stocks.ledger(events).wallets {
+                let currencies = Set(wallets.filter { $0.key != "EUR" && $0.value != 0 }.keys)
+                if !currencies.isEmpty {
+                    run.cache.ecbRates = await CoreLogic.ECBRates.ensureLatest(
+                        currencies, on: run.cache.latest?.takenAt ?? now, kept: run.cache.ecbRates, source: ecb, now: now)
                 }
             }
         }

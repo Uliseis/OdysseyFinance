@@ -85,6 +85,7 @@ extension CoreLogic {
             fundPriceCache: any FundPriceCacheStore = FundPriceCacheFile(),
             trading212: @escaping (Trading212Credentials) -> any Trading212Source = { Trading212Client(credentials: $0) },
             trading212Cache: any Trading212CacheStore = Trading212CacheFile(),
+            ecb: any ECBRateSource = ECBClient(),
             followTrading212History: Bool = CoreLogic.Trading212Sync.followsHistory(),
             now: Date = .now
         ) async -> Outcome {
@@ -96,7 +97,7 @@ extension CoreLogic {
                 await wait(for: fetching)
                 return await refreshAll(
                     in: ctx, keychain: keychain, crypto: crypto, fundPrices: fundPrices,
-                    fundPriceCache: fundPriceCache, trading212: trading212, trading212Cache: trading212Cache,
+                    fundPriceCache: fundPriceCache, trading212: trading212, trading212Cache: trading212Cache, ecb: ecb,
                     followTrading212History: followTrading212History, now: now)
             }
             current = task
@@ -247,7 +248,7 @@ extension CoreLogic {
             in ctx: ModelContext, keychain: any MarketKeys, crypto: any CryptoPriceSource,
             fundPrices: (_ apiKey: String) -> any FundPriceSource, fundPriceCache: any FundPriceCacheStore,
             trading212 makeTrading212: (Trading212Credentials) -> any Trading212Source,
-            trading212Cache: any Trading212CacheStore, followTrading212History: Bool, now: Date
+            trading212Cache: any Trading212CacheStore, ecb: any ECBRateSource, followTrading212History: Bool, now: Date
         ) async -> Outcome {
             var outcome = Outcome()
             guard let accounts = try? liveValuedAccounts(in: ctx), !accounts.isEmpty else {
@@ -325,7 +326,7 @@ extension CoreLogic {
             if var t212 {
                 await followTrading212(
                     followTrading212History ? accounts.filter { $0.liveValueSource == trading212Source } : [], run: &t212,
-                    in: ctx, now: now, outcome: &outcome)
+                    ecb: ecb, in: ctx, now: now, outcome: &outcome)
             }
             return outcome
         }

@@ -83,7 +83,8 @@ extension CoreLogic.Stocks {
     }
 
     // The account valued from Trading 212 (the reading is only that account's) with broker events;
-    // nil for any other. Its valuation is the latest Trading 212 recorded.
+    // nil for any other. Its valuation is the latest Trading 212 recorded, and a wallet's cash in
+    // another currency is valued at the latest ECB rate the device keeps from the week up to it (D26).
     @MainActor
     public static func holdings(
         for account: Account, cache: CoreLogic.Trading212Cache?, pnlEur: Decimal?, costBasisEur: Decimal?,
@@ -95,8 +96,12 @@ extension CoreLogic.Stocks {
             return Holdings(asOf: nil, readingAt: nil, held: [], sold: [], breakdown: nil, problem: "\(error)",
                             cashEur: nil, missingScopes: inputs.missingScopes)
         case .success(let events):
+            var rates: [String: EcbRate] = [:]
+            if let asOf = inputs.readings.map(\.takenAt).max() ?? inputs.valuation?.asOf, let ecb = cache?.ecbRates {
+                rates = CoreLogic.Trading212Reconciliation.walletRates(ecb.all, for: Set(ecb.rates.keys), on: asOf)
+            }
             return holdings(events: events, readings: inputs.readings, valuation: inputs.valuation, pnlEur: pnlEur,
-                            costBasisEur: costBasisEur, missingScopes: inputs.missingScopes)
+                            costBasisEur: costBasisEur, rates: rates, missingScopes: inputs.missingScopes)
         }
     }
 

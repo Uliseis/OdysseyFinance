@@ -233,7 +233,7 @@ final class InvestmentRefreshTests: XCTestCase {
         let fake = FakeTrading212(summary: .success(F.summary(total: "105.03", cash: "5.004")), positions: positions())
         let store = MemoryTrading212Cache()
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: FakeECB(), now: t212Now)
         XCTAssertEqual(outcome.updated, [account.id])
         XCTAssertEqual(outcome.failures, [])
         let v = try XCTUnwrap(CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last)
@@ -261,7 +261,7 @@ final class InvestmentRefreshTests: XCTestCase {
             transactions: ["": F.page([F.transaction("tx-2", "2030-02-10T09:00:00Z", type: "DEPOSIT", amount: "200.00")])])
         let store = MemoryTrading212Cache()
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store,
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: FakeECB(),
                                   followTrading212History: true, now: t212Now)
         XCTAssertEqual(outcome.updated, [account.id])
         XCTAssertEqual(outcome.failures, [])
@@ -283,7 +283,7 @@ final class InvestmentRefreshTests: XCTestCase {
                                   positions: .success([F.position("ZZA_US_EQ", isin: F.isinA, quantity: "1", value: "100.004")]))
         let store = MemoryTrading212Cache()
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: FakeECB(), now: t212Now)
         XCTAssertEqual(outcome.notices, [
             "Trading 212's positions and cash come to 105 EUR, 100.37 EUR short of its summary's 205.37 EUR; "
                 + "the value is the summary's.",
@@ -302,7 +302,7 @@ final class InvestmentRefreshTests: XCTestCase {
             let account = try t212Account(ctx, statements: false)
             let fake = FakeTrading212(summary: .success(F.summary(total: total, cash: "5.00")),
                                       positions: .success([F.position("ZZA_US_EQ", isin: F.isinA, quantity: "1", value: positions)]))
-            _ = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
+            _ = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(), ecb: FakeECB(),
                             now: t212Now)
             return try XCTUnwrap(CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last).marketValueEur
         }
@@ -325,7 +325,7 @@ final class InvestmentRefreshTests: XCTestCase {
         let fake = FakeTrading212(summary: .success(F.summary(total: "105.034", cash: "5.00")),
                                   positions: .failure(Trading212IncompleteAnswer(endpoint: .positions)))
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(), ecb: FakeECB(),
                                   now: t212Now)
         XCTAssertEqual(outcome.notices, ["Trading 212's positions came in more pages than were read; the value is the summary's total."])
         let v = try XCTUnwrap(CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last)
@@ -341,7 +341,7 @@ final class InvestmentRefreshTests: XCTestCase {
             positions: positions(),
             transactions: ["": F.page([F.transaction("tx-2", "2030-02-10T09:00:00Z", type: "DEPOSIT", amount: "200.00")])])
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(), ecb: FakeECB(),
                                   followTrading212History: false, now: t212Now)
         XCTAssertEqual(outcome.updated, [account.id], "the value is still saved")
         XCTAssertEqual(outcome.notices, [])
@@ -366,7 +366,7 @@ final class InvestmentRefreshTests: XCTestCase {
         CoreLogic.Trading212Sync.held = true
         defer { CoreLogic.Trading212Sync.held = false }
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(), ecb: FakeECB(),
                                   followTrading212History: true, now: t212Now)
         XCTAssertEqual(outcome.notices, ["Trading 212's history isn't followed while it's being verified."])
         let asked = await fake.asked
@@ -383,7 +383,7 @@ final class InvestmentRefreshTests: XCTestCase {
             dividends: ["": .failure(Trading212Error(status: 403, body: "", endpoint: .dividends))])
         let store = MemoryTrading212Cache()
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store,
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: FakeECB(),
                                   followTrading212History: true, now: t212Now)
         XCTAssertEqual(outcome.updated, [account.id])
         XCTAssertEqual(outcome.failures, [])
@@ -402,16 +402,63 @@ final class InvestmentRefreshTests: XCTestCase {
         let ctx = try S.makeContext()
         let account = try t212Account(ctx, statements: true)
         let fake = FakeTrading212(positions: positions(), orders: ["": F.page([
-            F.fill("8000000001", "2030-02-10T15:00:00Z", units: "1", net: "-50", wallet: "USD"),
+            F.fill("8000000001", "2030-02-10T15:00:00Z", type: "SPIN_OFF", units: "1", net: "0"),
         ])])
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(), ecb: FakeECB(),
                                   followTrading212History: true, now: t212Now)
         XCTAssertEqual(outcome.updated, [account.id])
-        XCTAssertEqual(outcome.failures, [
-            "Broker: Trading 212 orders not saved: activity in a USD wallet can't be followed from the API (it doesn't "
-                + "report conversions); import a statement covering it from the Mac.",
+        XCTAssertEqual(outcome.failures, ["Broker: Trading 212 orders not saved: Trading 212 reports SPIN_OFF, which the app doesn't model."])
+    }
+
+    // A dollar item whose day the ECB hasn't published yet waits, as a notice, not a failure (D26).
+    @MainActor
+    func testADollarItemWaitingForItsRate_isANotice() async throws {
+        let ctx = try S.makeContext()
+        _ = try t212Account(ctx, statements: true)
+        let fake = FakeTrading212(positions: positions(), transactions: ["": F.page([
+            F.transaction("int-u1", "2030-02-15T03:00:00Z", type: "INTEREST_ON_FREE_CASH", amount: "0.37", currency: "USD"),
+            F.transaction("int-u0", "2030-02-14T03:00:00Z", type: "INTEREST_ON_FREE_CASH", amount: "0.37", currency: "USD"),
+        ])])
+        let ecb = FakeECB(ninetyDays: FakeECB.usd(["2030-02-13": "1.0890", "2030-02-14": "1.0900"]))
+        let store = MemoryTrading212Cache()
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: ecb,
+                                  followTrading212History: true, now: t212Now)
+        XCTAssertEqual(outcome.failures, [])
+        XCTAssertEqual(outcome.notices, [
+            "Broker: 1 new Trading 212 event from the API.",
+            "Broker: 1 new Trading 212 event in cash movements waits for the ECB's USD rate of 15 Feb; the next refresh goes on.",
         ])
+        XCTAssertEqual(store.stored?.ecbRates?.rates.keys.sorted(), ["USD"], "kept on the device")
+        let asked = await ecb.asked
+        XCTAssertEqual(asked, [.ninetyDays], "the dollars now held have a rate from that same fetch")
+    }
+
+    // Dollars held and nothing new to save: the refresh still keeps a recent ECB rate for them, which the account's
+    // page values them at.
+    @MainActor
+    func testDollarsHeld_keepARecentRateOnTheDevice() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: true)
+        let key = "t212:v1:CV00000009"
+        ctx.insert(BrokerEvent(
+            id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: key), account: account, kind: "conversion",
+            occurredAt: F.at("2030-01-03T10:00:00Z"), amount: -100, currency: "EUR", amountEur: -100, fxRateUsed: F.d("1.08"),
+            counterAmount: F.d("107.84"), counterCurrency: "USD", fee: F.d("-0.16"), feeCurrency: "USD", source: "statement",
+            importKey: key))
+        try ctx.save()
+        let ecb = FakeECB(ninetyDays: FakeECB.usd(["2030-02-14": "1.0900"]))
+        let store = MemoryTrading212Cache()
+        let fake = FakeTrading212(positions: positions())
+
+        _ = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: ecb,
+                        followTrading212History: true, now: t212Now)
+        XCTAssertEqual(store.stored?.ecbRates?.rates["USD"]?.map(\.rate), [F.d("1.0900")])
+        _ = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: ecb,
+                        followTrading212History: true, now: t212Now.addingTimeInterval(600))
+        let asked = await ecb.asked
+        XCTAssertEqual(asked, [.ninetyDays], "a rate from the week up to the reading is kept")
     }
 
     @MainActor
@@ -421,7 +468,7 @@ final class InvestmentRefreshTests: XCTestCase {
         let fake = FakeTrading212(positions: positions())
         let store = MemoryTrading212Cache(nil)
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: FakeECB(), now: t212Now)
         XCTAssertEqual(outcome.notices, ["The Trading 212 cache couldn't be read; it starts again from this reading."])
         XCTAssertEqual(store.stored?.readings.count, 1)
     }
@@ -435,7 +482,7 @@ final class InvestmentRefreshTests: XCTestCase {
         let fake = FakeTrading212(positions: positions())
         let store = MemoryTrading212Cache()
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: FakeECB(), now: t212Now)
         XCTAssertEqual(outcome.failures, ["Funds: add the EODHD key in Settings; not saved."])
         let asked = await fake.asked
         XCTAssertEqual(asked, [])
