@@ -125,7 +125,8 @@ extension CoreLogic {
             // Nothing could be asked today, and why.
             case notToday(String)
             case failed(String)
-            // Cut short by a cancel: nothing was counted or tried, so it can be asked again.
+            // Cut short by a cancel: the request it stopped isn't counted and the day's try is left
+            // unused, so it can be asked again.
             case cancelled
         }
 
@@ -733,7 +734,8 @@ extension CoreLogic {
         // A lookup first when the cache doesn't know the fund, then the year in one request, taken
         // in like a refresh's window so the misprint and jump guards apply. Every request is
         // counted against the daily cap and saved before it goes out, and marks the fund tried
-        // for the day whatever the answer; one cut short by a cancelled task does neither.
+        // for the day whatever the answer; one cut short by a cancelled task does neither, and a
+        // cancel before a later request takes back the try.
         @MainActor
         private static func fetchYear(
             isin: String, keychain: any MarketKeys, source makeSource: (String) -> any FundPriceSource,
@@ -756,9 +758,16 @@ extension CoreLogic {
             func save() {
                 do { try store.save(cache); saveFailure = nil } catch { saveFailure = "\(error)" }
             }
-            // False when cancelled, even while it waited: then it sends nothing.
+            // False when cancelled, even while it waited: then it sends nothing, and takes back the
+            // day's try an earlier request of this fetch marked (it started unmarked).
             func send() -> Bool {
-                guard !Task.isCancelled else { return false }
+                guard !Task.isCancelled else {
+                    if cache.yearAttempts[isin] == today {
+                        cache.yearAttempts[isin] = nil
+                        save()
+                    }
+                    return false
+                }
                 cache.requestCount += 1
                 cache.yearAttempts[isin] = today
                 save()
@@ -849,9 +858,17 @@ extension CoreLogic {
             func save() {
                 do { try store.save(cache); saveFailure = nil } catch { saveFailure = "\(error)" }
             }
-            // False when cancelled, even while it waited: then it sends nothing.
+            // False when cancelled, even while it waited: then it sends nothing, and takes back the
+            // stock's try an earlier request of this fetch marked (it started unmarked). A refused
+            // request is never the rates, the last, so the currency's try is another stock's.
             func send(rates: Bool = false) -> Bool {
-                guard !Task.isCancelled else { return false }
+                guard !Task.isCancelled else {
+                    if cache.stockAttempts[isin] == today {
+                        cache.stockAttempts[isin] = nil
+                        save()
+                    }
+                    return false
+                }
                 cache.requestCount += 1
                 cache.stockAttempts[isin] = today
                 if rates, let rateCurrency { cache.forexAttempts[rateCurrency] = today }
