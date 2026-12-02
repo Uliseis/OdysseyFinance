@@ -528,6 +528,37 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertEqual(s.units.map { "\($0.key) \($0.after)" }, ["ZZA_US_EQ 1.5"])
     }
 
+    private func sale(_ id: String, _ time: String, units: String, total: String) -> S.Row {
+        var sale = S.buyEur
+        sale["Action"] = "Market sell"
+        sale["ID"] = id
+        sale["time"] = time
+        sale["No. of shares"] = units
+        sale["Total"] = total
+        return sale
+    }
+
+    // The second statement covering such a stock finds its rows saved under the API's key, and keeps it.
+    func test_aStockKnownOnlyFromTheAPI_staysOnePosition_whenALaterStatementCoversItAgain() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .buy, "2030-01-03 14:30:15", key: "ZZA_US_EQ", ticker: "ZZA_US_EQ", isin: S.isinA, units: "2.5",
+                 amount: "-100.00", importKey: "t212:v1:fill:8000000001")
+        try ctx.save()
+        let first = sale("EOF0000000099", "2030-01-10 10:00:00", units: "1.0000000000", total: "45.00")
+        let second = sale("EOF0000000100", "2030-01-12 10:00:00", units: "0.5000000000", total: "23.00")
+        try B.importStatements(csvs: [S.csv(S.older, [S.buyEur, first])], ecbRates: [], into: account, in: ctx, now: now)
+
+        let s = try B.importStatements(csvs: [S.csv(S.older, [S.buyEur, first, second])], ecbRates: [], into: account,
+                                       in: ctx, now: now)
+        XCTAssertEqual(count(s, .buy)?.saved, 1, "the API's buy, matched again")
+        XCTAssertEqual(count(s, .sell)?.new, 1)
+        XCTAssertEqual(try event(ctx, "t212:v1:EOF0000000100").instrumentKey, "ZZA_US_EQ")
+        XCTAssertEqual(s.units.map { "\($0.key) \($0.after)" }, ["ZZA_US_EQ 1"])
+        let ledger = try CoreLogic.Stocks.ledger(try B.events(for: account, in: ctx))
+        XCTAssertEqual(ledger.positions.map(\.instrumentKey), ["ZZA_US_EQ"])
+    }
+
     // MARK: - ECB rates
 
     func test_ratesNeeded_areTheDaysOfRowsTouchingAForeignWallet() throws {
