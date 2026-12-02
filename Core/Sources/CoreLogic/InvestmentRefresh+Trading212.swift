@@ -126,7 +126,7 @@ extension CoreLogic.InvestmentRefresh {
                 if let unfinished = endpoint.unfinished {
                     outcome.notices.append("\(name): Trading 212 \(label) stopped early (\(unfinished)); the next refresh goes on.")
                 }
-                if endpoint.waiting > 0, let waitingFor = endpoint.waitingFor {
+                if endpoint.waiting > 0, endpoint.waitingIsUnusual, let waitingFor = endpoint.waitingFor {
                     outcome.notices.append("\(name): \(count(endpoint.waiting, "new Trading 212 event")) in \(label) "
                         + "\(endpoint.waiting == 1 ? "waits" : "wait") for \(waitingFor); the next refresh goes on.")
                 }
@@ -140,7 +140,7 @@ extension CoreLogic.InvestmentRefresh {
                 let currencies = Set(wallets.filter { $0.key != "EUR" && $0.value != 0 }.keys)
                 if !currencies.isEmpty {
                     run.cache.ecbRates = await CoreLogic.ECBRates.ensureLatest(
-                        currencies, on: run.cache.latest?.takenAt ?? now, kept: run.cache.ecbRates, source: ecb, now: now)
+                        currencies, on: run.cache.latest?.takenAt ?? now, kept: run.cache.ecbRates, source: ecb, now: now).rates
                 }
             }
         }

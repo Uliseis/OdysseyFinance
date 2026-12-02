@@ -135,6 +135,83 @@ final class ECBRatesTests: XCTestCase {
         XCTAssertEqual(asked, [.ninetyDays, .all])
     }
 
+    // The ECB publishes around 16:00 CET on weekdays: from 16:00 UTC that day counts, before it and at weekends the
+    // weekday before.
+    func test_theLatestDayTheECBCanHavePublished() {
+        func latest(_ at: String) -> Date { E.latestPublicationDay(at: FakeTrading212.at(at)) }
+        XCTAssertEqual(latest("2030-01-26T12:00:00Z"), FX.isoDayToDate("2030-01-25"), "Saturday: Friday's")
+        XCTAssertEqual(latest("2030-01-28T10:00:00Z"), FX.isoDayToDate("2030-01-25"), "Monday morning: still Friday's")
+        XCTAssertEqual(latest("2030-01-28T15:59:59Z"), FX.isoDayToDate("2030-01-25"))
+        XCTAssertEqual(latest("2030-01-28T16:00:00Z"), FX.isoDayToDate("2030-01-28"))
+        XCTAssertEqual(latest("2030-01-29T09:00:00Z"), FX.isoDayToDate("2030-01-28"))
+    }
+
+    // No fetch while nothing new can have been published: a weekend, or a weekday before its publication time.
+    func test_aDayNotPublishedYet_isntAskedAboutWhileNothingNewCanBeOut() async throws {
+        let ecb = FakeECB(ninetyDays: FakeECB.usd(["2030-01-25": "1.0856", "2030-01-28": "1.0870"]))
+        let friday = try rates(FakeECB.usd(["2030-01-25": "1.0856"]), fetchedAt: FakeTrading212.at("2030-01-25T17:00:00Z"))
+        for at in ["2030-01-26T20:00:00Z", "2030-01-27T20:00:00Z", "2030-01-28T10:00:00Z"] {
+            let got = await E.ensure([usd("2030-01-26")], kept: friday, source: ecb, now: FakeTrading212.at(at))
+            XCTAssertEqual(got.rates, friday, at)
+        }
+        var asked = await ecb.asked
+        XCTAssertEqual(asked, [])
+        let monday = await E.ensure([usd("2030-01-26")], kept: friday, source: ecb, now: FakeTrading212.at("2030-01-28T16:30:00Z"))
+        XCTAssertEqual(monday.rates?.lookup(usd("2030-01-26")),
+                       .rate(.init(day: "2030-01-26", currency: "USD", rate: d("1.0856"), published: "2030-01-25")))
+        asked = await ecb.asked
+        XCTAssertEqual(asked, [.ninetyDays])
+    }
+
+    // A fetch adds to the kept rates rather than replacing them, so a later 90 days don't drop the older days the
+    // whole history brought (and fetch it again); the kept rates reach back to a week before the oldest day needed, and
+    // always over the last 97 days.
+    func test_aLaterFetchKeepsTheOlderDaysStillNeeded() async throws {
+        let ecb = FakeECB(
+            ninetyDays: FakeECB.usd(["2030-01-21": "1.0800", "2030-01-25": "1.0856"]),
+            all: FakeECB.usd(["2029-11-01": "1.0500", "2030-01-04": "1.0650", "2030-01-10": "1.0700", "2030-01-21": "1.0800",
+                              "2030-01-25": "1.0856"]))
+        let first = await E.ensure([usd("2030-01-11"), usd("2030-01-28")], kept: nil, source: ecb, now: now)
+        await ecb.set(ninetyDays: FakeECB.usd(["2030-01-21": "1.0800", "2030-01-25": "1.0856", "2030-01-28": "1.0870"]))
+        let monday = FakeTrading212.at("2030-01-28T17:00:00Z")
+        let second = await E.ensure([usd("2030-01-28")], kept: first.rates, source: ecb, now: monday)
+        let merged = try XCTUnwrap(second.rates)
+        XCTAssertEqual(merged.newest, FX.isoDayToDate("2030-01-28"))
+        XCTAssertEqual(merged.from, FX.isoDayToDate("2030-01-04"), "the 97 days reach back past the 4th")
+        let third = await E.ensure([usd("2030-01-11")], kept: merged, source: ecb, now: monday)
+        XCTAssertEqual(third.rates, merged)
+        let asked = await ecb.asked
+        XCTAssertEqual(asked, [.ninetyDays, .all, .ninetyDays], "the whole history isn't fetched again")
+    }
+
+    // A fetch that doesn't meet the kept rates (a day between them could be missing) stands alone.
+    func test_aFetchThatDoesntMeetTheKeptRates_replacesThem() throws {
+        let old = try rates(FakeECB.usd(["2029-09-03": "1.0400", "2029-09-04": "1.0410"]))
+        let fetched = try rates(FakeECB.usd(["2030-01-21": "1.0800", "2030-01-25": "1.0856"]))
+        XCTAssertEqual(E.merged(old, fetched, keepFrom: FX.isoDayToDate("2029-01-01")!), fetched)
+        let touching = try rates(FakeECB.usd(["2030-01-18": "1.0790", "2030-01-20": "1.0795"]))
+        XCTAssertEqual(E.merged(touching, fetched, keepFrom: FX.isoDayToDate("2029-01-01")!).rates["USD"]?.count, 4,
+                       "the 20th meets the 21st: no day between them")
+    }
+
+    // A wallet's cash takes the latest rate: a kept one from before the reading's day is replaced once a newer one can
+    // be out, at most once an hour, and not at all when the day before's is the newest there can be.
+    func test_aWalletsLatestRate_isFetchedAgainOnceANewerOneCanBeOut() async throws {
+        let ecb = FakeECB(ninetyDays: FakeECB.usd(["2030-01-24": "1.0830", "2030-01-25": "1.0856"]))
+        let thursday = try rates(FakeECB.usd(["2030-01-24": "1.0830"]), fetchedAt: FakeTrading212.at("2030-01-25T09:00:00Z"))
+        let morning = FakeTrading212.at("2030-01-25T11:00:00Z")
+        let early = await E.ensureLatest(["USD"], on: morning, kept: thursday, source: ecb, now: morning)
+        XCTAssertEqual(early.rates, thursday, "Friday's rate isn't out before 16:00 UTC")
+        let evening = FakeTrading212.at("2030-01-25T17:00:00Z")
+        let late = await E.ensureLatest(["USD"], on: evening, kept: thursday, source: ecb, now: evening)
+        XCTAssertEqual(late.rates?.newest, FX.isoDayToDate("2030-01-25"))
+        let askedRecently = try rates(FakeECB.usd(["2030-01-24": "1.0830"]), fetchedAt: evening.addingTimeInterval(-600))
+        let soon = await E.ensureLatest(["USD"], on: evening, kept: askedRecently, source: ecb, now: evening)
+        XCTAssertEqual(soon.rates?.newest, FX.isoDayToDate("2030-01-24"), "asked less than an hour ago")
+        let asked = await ecb.asked
+        XCTAssertEqual(asked, [.ninetyDays])
+    }
+
     func test_aFailedFetch_keepsTheKeptRates_andSaysWhy() async throws {
         let kept = try rates(FakeECB.usd(["2030-01-24": "1.0830"]), fetchedAt: now.addingTimeInterval(-2 * 3600))
         let offline = await E.ensure([usd("2030-01-25")], kept: kept, source: FakeECB(), now: now)

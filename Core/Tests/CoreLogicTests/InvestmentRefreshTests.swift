@@ -411,28 +411,37 @@ final class InvestmentRefreshTests: XCTestCase {
         XCTAssertEqual(outcome.failures, ["Broker: Trading 212 orders not saved: Trading 212 reports SPIN_OFF, which the app doesn't model."])
     }
 
-    // A dollar item whose day the ECB hasn't published yet waits, as a notice, not a failure (D26).
+    // A dollar item whose day the ECB hasn't published yet waits quietly, since that's routine (a weekend, the hours
+    // before the day's publication); a fetch that fails is named, as a notice, not a failure (D26).
     @MainActor
-    func testADollarItemWaitingForItsRate_isANotice() async throws {
-        let ctx = try S.makeContext()
-        _ = try t212Account(ctx, statements: true)
-        let fake = FakeTrading212(positions: positions(), transactions: ["": F.page([
+    func testADollarItemWaitingForItsRate_isQuiet_butAFailedFetchIsNamed() async throws {
+        let items = ["": F.page([
             F.transaction("int-u1", "2030-02-15T03:00:00Z", type: "INTEREST_ON_FREE_CASH", amount: "0.37", currency: "USD"),
             F.transaction("int-u0", "2030-02-14T03:00:00Z", type: "INTEREST_ON_FREE_CASH", amount: "0.37", currency: "USD"),
-        ])])
+        ])]
+        let ctx = try S.makeContext()
+        _ = try t212Account(ctx, statements: true)
         let ecb = FakeECB(ninetyDays: FakeECB.usd(["2030-02-13": "1.0890", "2030-02-14": "1.0900"]))
         let store = MemoryTrading212Cache()
-
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: ecb,
-                                  followTrading212History: true, now: t212Now)
-        XCTAssertEqual(outcome.failures, [])
-        XCTAssertEqual(outcome.notices, [
-            "Broker: 1 new Trading 212 event from the API.",
-            "Broker: 1 new Trading 212 event in cash movements waits for the ECB's USD rate of 15 Feb; the next refresh goes on.",
-        ])
+        let quiet = await R.run(in: ctx, keychain: keys, trading212: { _ in FakeTrading212(positions: self.positions(), transactions: items) },
+                                trading212Cache: store, ecb: ecb, followTrading212History: true, now: t212Now)
+        XCTAssertEqual(quiet.failures, [])
+        XCTAssertEqual(quiet.notices, ["Broker: 1 new Trading 212 event from the API."])
         XCTAssertEqual(store.stored?.ecbRates?.rates.keys.sorted(), ["USD"], "kept on the device")
         let asked = await ecb.asked
         XCTAssertEqual(asked, [.ninetyDays], "the dollars now held have a rate from that same fetch")
+
+        let offline = try S.makeContext()
+        _ = try t212Account(offline, statements: true)
+        let failed = await R.run(in: offline, keychain: keys,
+                                 trading212: { _ in FakeTrading212(positions: self.positions(), transactions: items) },
+                                 trading212Cache: MemoryTrading212Cache(), ecb: FakeECB(), followTrading212History: true,
+                                 now: t212Now)
+        XCTAssertEqual(failed.failures, [])
+        XCTAssertEqual(failed.notices.count, 1)
+        XCTAssertTrue(failed.notices[0].hasPrefix(
+            "Broker: 2 new Trading 212 events in cash movements wait for the ECB's rates, which couldn't be fetched ("),
+            failed.notices[0])
     }
 
     // Dollars held and nothing new to save: the refresh still keeps a recent ECB rate for them, which the account's
