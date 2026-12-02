@@ -538,6 +538,29 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertEqual(count(s, .fee)?.new, 1)
     }
 
+    private func deposit(_ id: String, _ time: String, total: String = "100.00") -> S.Row {
+        var row = S.deposit
+        row["ID"] = id
+        row["time"] = time
+        row["Total"] = total
+        return row
+    }
+
+    // If the API's reference is the statement's ID, its event is that row, saved under the same key:
+    // matched, so new rows of its kind around it go in.
+    func test_anAPIEventSavedUnderTheRowsOwnKey_isMatched_andNewRowsAroundItGoIn() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .deposit, "2030-01-02 09:00:00", amount: "1000.00",
+                 importKey: "t212:v1:00000000-aaaa-4000-8000-000000000001")
+        try ctx.save()
+        let rows = [deposit("00000000-aaaa-4000-8000-000000000010", "2030-01-01 08:00:00"), S.deposit,
+                    deposit("00000000-aaaa-4000-8000-000000000011", "2030-01-05 08:00:00")]
+        let s = try B.importStatements(csvs: [S.csv(S.cashOnly, rows)], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .deposit)?.new, 2)
+        XCTAssertEqual(count(s, .deposit)?.saved, 1)
+    }
+
     // A statement older than anything the API saved fills a gap: the API covered none of its span.
     func test_anOlderStatementFillingAGapBeforeTheAPI_isSaved() throws {
         let ctx = try TransferTestSupport.makeContext()
