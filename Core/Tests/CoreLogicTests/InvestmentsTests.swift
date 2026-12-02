@@ -526,6 +526,35 @@ final class InvestmentsTests: XCTestCase {
         XCTAssertEqual(first, 9_400, "legs during that day count")
     }
 
+    // The valuation screen saves the opening it loaded every time. Unless the figure or its
+    // UTC day changed, that must not touch the record: no new clock to sync, and no moving a
+    // cut-off that was stored at another time of that day.
+    func testResavingAnUnchangedOpeningLeavesItAlone() throws {
+        let ctx = try S.makeContext()
+        let space = S.makeSpace(ctx)
+        let invGroup = makeGroup(ctx, name: "Invest", kind: .investment)
+        let storedAt = day(2026, 3, 1)
+        let acc = Account(
+            group: invGroup, space: space, externalId: "x",
+            type: .broker, institution: "T", name: "T", currency: "EUR",
+            costBasisOpeningEur: 0, costBasisOpeningAt: storedAt)
+        ctx.insert(acc)
+        try ctx.save()
+        let clock = Date(timeIntervalSince1970: 1_000)
+        acc.updatedAt = clock
+        try ctx.save()
+
+        try I.setCostBasisOpening(acc, amountEur: 0, at: storedAt.addingTimeInterval(5 * 3600), in: ctx)
+
+        XCTAssertEqual(acc.costBasisOpeningEur, 0)
+        XCTAssertEqual(acc.costBasisOpeningAt, storedAt, "same UTC day: the stored instant stays")
+        XCTAssertEqual(acc.updatedAt, clock, "nothing changed, so nothing to sync")
+
+        try I.setCostBasisOpening(acc, amountEur: 0, at: day(2026, 3, 2), in: ctx)
+        XCTAssertNotEqual(acc.costBasisOpeningAt, storedAt, "a new day is a change")
+        XCTAssertNotEqual(acc.updatedAt, clock)
+    }
+
     func testInflowTaggedAsIncomeIsStillCapital() throws {
         let ctx = try S.makeContext()
         let (acc, income) = try makeYieldingAsset(ctx)
