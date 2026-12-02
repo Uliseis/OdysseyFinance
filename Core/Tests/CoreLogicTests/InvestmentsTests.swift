@@ -638,6 +638,41 @@ final class InvestmentsTests: XCTestCase {
         XCTAssertEqual(acc.updatedAt, clock, "loading and saving untouched writes nothing")
     }
 
+    // The valuation screen sets the value source on every save; untouched, that writes nothing.
+    func testResavingAnUnchangedLiveSourceLeavesTheAccountAlone() throws {
+        let ctx = try S.makeContext()
+        let space = S.makeSpace(ctx)
+        let invGroup = makeGroup(ctx, name: "Invest", kind: .investment)
+        let acc = Account(
+            group: invGroup, space: space, externalId: "x",
+            type: .broker, institution: "T", name: "T", currency: "EUR")
+        ctx.insert(acc)
+        let coin = CoreLogic.InvestmentRefresh.cryptoPrefix + "examplecoin"
+        try I.setLiveSource(acc, source: coin, quantity: Decimal(string: "0.125"), in: ctx)
+        let clock = Date(timeIntervalSince1970: 1_000)
+        acc.updatedAt = clock
+        try ctx.save()
+
+        try I.setLiveSource(acc, source: " \(coin) ", quantity: Decimal(string: "0.125"), in: ctx)
+        XCTAssertEqual(acc.updatedAt, clock, "nothing changed, so nothing to sync")
+
+        try I.setLiveSource(acc, source: coin, quantity: Decimal(string: "0.25"), in: ctx)
+        XCTAssertEqual(acc.assetQuantity, Decimal(string: "0.25"))
+        XCTAssertNotEqual(acc.updatedAt, clock)
+
+        acc.updatedAt = clock
+        try ctx.save()
+        try I.setLiveSource(acc, source: nil, quantity: nil, in: ctx)
+        XCTAssertNil(acc.liveValueSource)
+        XCTAssertNil(acc.assetQuantity)
+        XCTAssertNotEqual(acc.updatedAt, clock)
+        acc.updatedAt = clock
+        try ctx.save()
+        try I.setLiveSource(acc, source: nil, quantity: Decimal(string: "3"), in: ctx)
+        XCTAssertNil(acc.assetQuantity, "no source, no quantity")
+        XCTAssertEqual(acc.updatedAt, clock)
+    }
+
     func testInflowTaggedAsIncomeIsStillCapital() throws {
         let ctx = try S.makeContext()
         let (acc, income) = try makeYieldingAsset(ctx)

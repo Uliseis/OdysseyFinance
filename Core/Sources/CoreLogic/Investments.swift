@@ -640,8 +640,12 @@ extension CoreLogic {
             _ account: Account, source: String?, quantity: Decimal?, in ctx: ModelContext
         ) throws {
             let clean = source?.trimmingCharacters(in: .whitespacesAndNewlines)
-            account.liveValueSource = (clean?.isEmpty ?? true) ? nil : clean
-            account.assetQuantity = account.liveValueSource == nil ? nil : quantity
+            let newSource = (clean?.isEmpty ?? true) ? nil : clean
+            let newQuantity = newSource == nil ? nil : quantity
+            // Saved by the valuation screen every time, like the opening.
+            if account.liveValueSource == newSource, account.assetQuantity == newQuantity { return }
+            account.liveValueSource = newSource
+            account.assetQuantity = newQuantity
             try ctx.saveTouchingChanges()
         }
 
