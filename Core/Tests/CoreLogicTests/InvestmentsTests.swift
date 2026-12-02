@@ -526,6 +526,36 @@ final class InvestmentsTests: XCTestCase {
         XCTAssertEqual(first, 9_400, "legs during that day count")
     }
 
+    // An opening of 0 says the account held nothing before that date; it is not "no opening".
+    func testZeroOpeningKeepsACostBasisOfTheTransfersAfterIt() throws {
+        let ctx = try S.makeContext()
+        let space = S.makeSpace(ctx)
+        let invGroup = makeGroup(ctx, name: "Invest", kind: .investment)
+        let acc = Account(
+            group: invGroup, space: space, externalId: "x",
+            type: .broker, institution: "T", name: "T", currency: "EUR")
+        ctx.insert(acc)
+        _ = makeValuation(ctx, account: acc, asOf: day(2026, 6, 1), marketValueEur: 1_100)
+        let g = TransferGroup(pairedAt: .now); ctx.insert(g)
+        _ = S.makeTx(
+            ctx, account: acc, amount: 700, amountEur: 700, direction: .credit,
+            bookedAt: day(2025, 12, 1), isTransfer: true, transferGroup: g)
+        _ = S.makeTx(
+            ctx, account: acc, amount: 400, amountEur: 400, direction: .credit,
+            bookedAt: day(2026, 2, 1), isTransfer: true, transferGroup: g)
+        _ = S.makeTx(
+            ctx, account: acc, amount: 600, amountEur: 600, direction: .credit,
+            bookedAt: day(2026, 4, 1), isTransfer: true, transferGroup: g)
+        try ctx.save()
+
+        try I.setCostBasisOpening(acc, amountEur: 0, at: day(2026, 1, 1), in: ctx)
+
+        XCTAssertEqual(acc.costBasisOpeningEur, 0)
+        let m = try XCTUnwrap(try I.loadMetrics(for: [acc], in: ctx)[acc.id])
+        XCTAssertEqual(m.costBasisEur, 1_000, "the two transfers after the opening, not the one before")
+        XCTAssertEqual(m.pnlEur, 100)
+    }
+
     // The valuation screen saves the opening it loaded every time. Unless the figure or its
     // UTC day changed, that must not touch the record: no new clock to sync, and no moving a
     // cut-off that was stored at another time of that day.

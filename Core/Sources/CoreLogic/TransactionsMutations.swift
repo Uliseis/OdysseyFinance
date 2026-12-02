@@ -128,6 +128,13 @@ extension CoreLogic {
             return negative ? -d : d
         }
 
+        // An anchor, not a charge: zero is a real figure (nothing held before an opening date,
+        // everything invested), so only negatives are refused. Empty is nil, like garbage; a
+        // form tells the two apart by the text.
+        public static func parseNonNegativeAmount(_ raw: String) -> Decimal? {
+            parseSignedAmount(raw).flatMap { $0 >= 0 ? $0 : nil }
+        }
+
         private static func parseMagnitude(_ raw: String) -> Decimal? {
             var s = raw.trimmingCharacters(in: .whitespaces)
             s.removeAll { $0 == " " || $0 == "€" || $0 == "$" || $0 == "\u{00A0}" }
