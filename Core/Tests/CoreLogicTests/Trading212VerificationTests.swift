@@ -182,6 +182,28 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertEqual(orders.syncRefuses, false)
     }
 
+    // The sync stops at the first page reaching before its window (25 January), so a fill a later page lists inside
+    // the window, out of order, is never read by it: the dry run reads exactly those pages too.
+    func test_theDryRun_readsOnlyThePagesTheSyncReads() async throws {
+        let (ctx, account) = try setUp()
+        let fake = FakeTrading212(orders: [
+            "": F.page([
+                F.fill("8000000061", "2030-02-10T11:00:00Z", side: "SELL", units: "1", net: "31.00"),
+                F.fill("8000000002", "2030-01-04T10:00:00Z", units: "1", net: "-40.00"),
+            ], next: "/p2"),
+            "/p2": F.page([F.fill("8000000062", "2030-01-30T10:00:00Z", units: "1", net: "-33.00")]),
+        ])
+        let report = try await Sync.verify(account: account, source: fake, in: ctx, now: now) { _ in }
+
+        let orders = report.orders
+        XCTAssertEqual(orders.newestFirst, false)
+        XCTAssertEqual(orders.unmatched, ["buy": 1], "the whole history still counts the out-of-order fill")
+        XCTAssertEqual(orders.syncWindowItems, 1)
+        XCTAssertEqual(orders.syncWindowUnmatched, [:])
+        XCTAssertEqual(orders.syncWouldSave, 1)
+        XCTAssertEqual(orders.syncRefuses, false)
+    }
+
     // A row the fill's ID names with other units is a change, in the whole history as in the sync's window.
     func test_aFillWhoseStatementRowDiffers_isCountedAsChanged() async throws {
         let (ctx, account) = try setUp()

@@ -43,10 +43,10 @@ extension CoreLogic.Trading212Sync {
             public var newestFirst: Bool?
             public var pageSpans: [PageSpan] = []
             // The sync's own decision over its own window (from a week before the newest saved event of these
-            // kinds), on the items the walk read: the items there, those it finds saved, those the statements cover
+            // kinds), on the pages it reads itself: the items there, those it finds saved, those the statements cover
             // that match nothing (by kind), those that differ from the event their key or statement ID names, and
-            // what it would save. syncRefuses is nil without statement events, or when the walk stopped short of
-            // the window's start.
+            // what it would save. syncRefuses is nil without statement events, when the walk stopped short of the
+            // window's start, or when the decision failed (then named in problem).
             public var syncWindowItems = 0
             public var syncWindowAlreadySaved = 0
             public var syncWindowUnmatched: [String: Int] = [:]
@@ -136,32 +136,50 @@ extension CoreLogic.Trading212Sync {
             orderIdKey: { $0.orderId.map { "t212:v1:EOF\($0)" } }, accountId: accountId, now: now)
         report.orders = fills.endpoint
         report.splitsReproduced = fills.splits
-        try dryRun(.orders, orders, date: \.filledAt, map: map, saved: saved, accountId: accountId, in: ctx, into: &report.orders)
+        dryRun(.orders, orders, date: \.filledAt, map: map, saved: saved, accountId: accountId, in: ctx, into: &report.orders)
         let dividends = await walk { try await source.dividends(nextPagePath: $0) }
         report.dividends = matchForVerify(
             .dividends, dividends, saved: saved, byId: byId, map: map, date: \.paidOn, type: \.type, orderIdKey: { _ in nil },
             accountId: accountId, now: now).endpoint
-        try dryRun(.dividends, dividends, date: \.paidOn, map: map, saved: saved, accountId: accountId, in: ctx,
-                   into: &report.dividends)
+        dryRun(.dividends, dividends, date: \.paidOn, map: map, saved: saved, accountId: accountId, in: ctx,
+               into: &report.dividends)
         let transactions = await walk { try await source.transactions(nextPagePath: $0) }
         report.transactions = matchForVerify(
             .transactions, transactions, saved: saved, byId: byId, map: map, date: \.dateTime, type: { $0.type },
             orderIdKey: { _ in nil }, accountId: accountId, now: now).endpoint
-        try dryRun(.transactions, transactions, date: \.dateTime, map: map, saved: saved, accountId: accountId, in: ctx,
-                   into: &report.transactions)
+        dryRun(.transactions, transactions, date: \.dateTime, map: map, saved: saved, accountId: accountId, in: ctx,
+               into: &report.transactions)
         return report
     }
 
-    // The sync's decision on what the walk read, once the walk reaches back past the window's start or to the end
-    // of the history, as the sync's own reading does before it decides.
+    // The sync's decision on the pages it reads: newest first, up to the first whose oldest item is before the
+    // window's start, or to the end of the history; nothing when the walk stopped short of both. A failure is the
+    // endpoint's problem, so the rest of a walk that took minutes isn't lost.
     @MainActor
     private static func dryRun<Item>(
         _ endpoint: Trading212Endpoint, _ walk: Walk<Item>, date: (Item) -> Date, map: (Item) -> Mapped, saved: Saved,
         accountId: UUID, in ctx: ModelContext, into report: inout VerifyReport.Endpoint
-    ) throws {
-        guard let stopBefore = saved.stopBefore(endpoint), walk.complete || walk.items.contains(where: { date($0) < stopBefore }),
-              let decision = try decide(endpoint, walk.items, date: date, map: map, saved: saved, accountId: accountId, in: ctx)
-        else { return }
+    ) {
+        guard let stopBefore = saved.stopBefore(endpoint) else { return }
+        var read = 0, reached = walk.complete
+        for size in walk.pageSizes {
+            let page = walk.items[read..<read + size]
+            read += size
+            if page.contains(where: { date($0) < stopBefore }) {
+                reached = true
+                break
+            }
+        }
+        guard reached else { return }
+        let decided: Decision?
+        do {
+            decided = try decide(endpoint, Array(walk.items[..<read]), date: date, map: map, saved: saved, accountId: accountId,
+                                 in: ctx)
+        } catch {
+            report.problem = report.problem ?? "the sync's decision couldn't be worked out: the saved events couldn't be read"
+            return
+        }
+        guard let decision = decided else { return }
         report.syncWindowItems = decision.items
         report.syncWindowAlreadySaved = decision.match.alreadySaved
         report.syncWindowUnmatched = Dictionary(uniqueKeysWithValues: decision.match.unmatchedKinds.map { ($0.key.rawValue, $0.value) })
