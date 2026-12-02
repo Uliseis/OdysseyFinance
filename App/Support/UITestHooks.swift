@@ -10,7 +10,9 @@ import Foundation
 // categorize, tx-detail, tx-detail-transfer, tx-new, tx-edit, pair-partner, shared-create,
 // match-income. Investments tab (pushes the first account's screen): investment-account,
 // valuation (also opens Record Valuation there); fund, fund-sold (push the first account
-// holding funds, then its first held or sold fund's screen). Accounts tab: fund-accounts (the
+// holding funds, then its first held or sold fund's screen); t212-account (pushes the first
+// account valued from Trading 212 with broker events), stock, stock-sold (then its first held or
+// sold stock, or the one UITEST_STOCK=<instrument key> names). Accounts tab: fund-accounts (the
 // same through the account's transactions screen).
 // Settings tab (pushes): connections, eb-setup, connect-bank, transfers, trading212, fund-prices, automations, claude,
 // spaces, space-edit, groups, group-edit,
@@ -29,9 +31,14 @@ enum UITestHooks {
     }
 
     // Scroll a pushed screen to a section (UITEST_SCROLL=<id>) for the parts below the fold:
-    // pnl, funds on an investment account; position, trades on a fund.
+    // pnl, funds, stocks, sold (also opens the sold stocks) on an investment account; position, trades on a fund; position,
+    // trades, dividends on a stock.
     static var scrollTo: String? {
         ProcessInfo.processInfo.environment["UITEST_SCROLL"]
+    }
+
+    static var stock: String? {
+        ProcessInfo.processInfo.environment["UITEST_STOCK"]
     }
 }
 #endif

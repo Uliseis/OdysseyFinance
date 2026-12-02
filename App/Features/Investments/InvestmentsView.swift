@@ -122,6 +122,25 @@ struct InvestmentsView: View {
                     break
                 }
             }
+            // The first account valued from Trading 212 with broker events, then its first held or
+            // sold stock, or the one UITEST_STOCK names.
+            if let hook = UITestHooks.presentSheet, ["t212-account", "stock", "stock-sold"].contains(hook), path.isEmpty {
+                for row in vm?.rows ?? [] {
+                    guard let account = account(for: row.id),
+                          let holdings = CoreLogic.Stocks.holdings(
+                            for: account, cache: Trading212CacheFile().load(), pnlEur: nil, costBasisEur: nil, in: ctx)
+                    else { continue }
+                    let stocks = hook == "stock" ? holdings.held : holdings.sold
+                    let stock = UITestHooks.stock.flatMap { key in (holdings.held + holdings.sold).first { $0.id == key } }
+                        ?? stocks.first
+                    if hook != "t212-account" && stock == nil { continue }
+                    path.append(row.id)
+                    if hook != "t212-account", let stock {
+                        path.append(StockRoute(accountId: account.id, instrumentKey: stock.id))
+                    }
+                    break
+                }
+            }
             #endif
         }
         .onChange(of: currentSpaceId) { reload() }
