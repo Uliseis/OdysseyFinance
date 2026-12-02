@@ -33,8 +33,20 @@ extension CoreLogic.Trading212Sync {
             public var oldestItemDaysAgo: Int?
             // Whether the API reaches the first statement row of these kinds; nil without one.
             public var reachesFirstStatementRow: Bool?
+            // Each item no newer than the one before it, across pages: the order the stop rule relies
+            // on. nil without items.
+            public var newestFirst: Bool?
+            public var pageSpans: [PageSpan] = []
 
             public init() {}
+        }
+
+        // A page's size, and how long before the report its newest and oldest items happened; nil
+        // for an empty page.
+        public struct PageSpan: Codable, Equatable, Sendable {
+            public var items: Int
+            public var newestSecondsAgo: Int?
+            public var oldestSecondsAgo: Int?
         }
 
         public var orders = Endpoint()
@@ -88,6 +100,7 @@ extension CoreLogic.Trading212Sync {
                 retries = 0
                 walk.pages += 1
                 walk.items += page.items
+                walk.pageSizes.append(page.items.count)
                 guard let next = page.nextPagePath, next != path else {
                     walk.complete = true
                     return walk
@@ -117,6 +130,7 @@ extension CoreLogic.Trading212Sync {
 
     struct Walk<Item> {
         var items: [Item] = []
+        var pageSizes: [Int] = []
         var pages = 0
         var complete = false
         var problem: String?
@@ -134,6 +148,15 @@ extension CoreLogic.Trading212Sync {
         report.complete = walk.complete
         report.problem = walk.problem
         for item in walk.items { report.types[type(item) ?? "(none)", default: 0] += 1 }
+        let dates = walk.items.map(date)
+        if !dates.isEmpty { report.newestFirst = zip(dates, dates.dropFirst()).allSatisfy { $0 >= $1 } }
+        var start = 0
+        for size in walk.pageSizes {
+            let page = dates[start..<start + size]
+            func ago(_ d: Date?) -> Int? { d.map { Int(now.timeIntervalSince($0)) } }
+            report.pageSpans.append(.init(items: size, newestSecondsAgo: ago(page.max()), oldestSecondsAgo: ago(page.min())))
+            start += size
+        }
 
         let statement = saved.events.filter {
             $0.source == CoreLogic.BrokerEvents.statementSource

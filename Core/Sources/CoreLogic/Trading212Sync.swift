@@ -137,7 +137,8 @@ extension CoreLogic {
                 }
                 pages += 1
                 items += page.items
-                guard let next = page.nextPagePath, next != path, let oldest = page.items.map(date).min(), oldest >= stopBefore else {
+                // A page of orders that never filled reads empty and can still point to more.
+                guard let next = page.nextPagePath, next != path, page.items.map(date).min().map({ $0 >= stopBefore }) ?? true else {
                     break
                 }
                 path = next
