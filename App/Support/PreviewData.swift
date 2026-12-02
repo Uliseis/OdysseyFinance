@@ -35,20 +35,45 @@ enum PreviewData {
 
         let invGroup = AccountGroup(name: "Investment Accounts", kind: .investment)
         ctx.insert(invGroup)
+        // Valued from Trading 212, with its history as broker events: invented tickers, ISINs and
+        // amounts that add up to the latest valuation's P&L (no positions reading in a preview).
         let broker = Account(
             group: invGroup, space: individual, externalId: UUID().uuidString,
             type: .broker, institution: "Trading212", name: "Trading212 Brokerage",
-            currency: "EUR", excluded: true
+            currency: "EUR", excluded: true,
+            costBasisOpeningEur: 8000, costBasisOpeningAt: Date(timeIntervalSinceNow: -400 * 86_400),
+            liveValueSource: CoreLogic.InvestmentRefresh.trading212Source
         )
         ctx.insert(broker)
         ctx.insert(PortfolioValuation(
             account: broker, asOf: Date(timeIntervalSinceNow: -120 * 86_400),
-            marketValueEur: 8000, cashValueEur: 500
+            marketValueEur: 8400, cashValueEur: 2750, notes: "auto: t212"
         ))
         ctx.insert(PortfolioValuation(
             account: broker, asOf: Date(timeIntervalSinceNow: -2 * 86_400),
-            marketValueEur: 9450, cashValueEur: 300
+            marketValueEur: 8950, cashValueEur: Decimal(string: "2774.22")!, notes: "auto: t212"
         ))
+        let history: [(BrokerEventKind, Int, String?, String?, String)] = [
+            (.deposit, 390, nil, nil, "8000.00"),
+            (.buy, 380, "ZZA", "20", "-3000.00"),
+            (.buy, 300, "ZZB", "10", "-2500.00"),
+            (.buy, 250, "ZZC", "40", "-1200.00"),
+            (.dividend, 150, "ZZA", nil, "18.40"),
+            (.sell, 100, "ZZC", "40", "1450.00"),
+            (.fee, 60, "ZZB", nil, "-0.30"),
+            (.interest, 30, nil, nil, "6.12"),
+        ]
+        let names = ["ZZA": "Example Robotics", "ZZB": "Sample Motors", "ZZC": "Demo Foods"]
+        for (n, (kind, daysAgo, ticker, units, amount)) in history.enumerated() {
+            let key = "preview:v1:\(n)"
+            ctx.insert(BrokerEvent(
+                id: CoreLogic.BrokerEvents.recordId(accountId: broker.id, importKey: key), account: broker,
+                kind: kind.rawValue, occurredAt: Date(timeIntervalSinceNow: -Double(daysAgo) * 86_400),
+                instrumentKey: ticker, ticker: ticker, isin: ticker.map { "ZZ0000000\($0.suffix(1))00" },
+                name: ticker.flatMap { names[$0] }, units: units.flatMap { Decimal(string: $0) },
+                amount: Decimal(string: amount)!, currency: "EUR", source: CoreLogic.BrokerEvents.statementSource,
+                importKey: key))
+        }
 
         // Saved as an import saves them: UTC days, made-up ISINs.
         func utcDay(_ daysAgo: Int) -> Date {
