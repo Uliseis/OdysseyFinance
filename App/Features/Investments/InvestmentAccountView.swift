@@ -12,6 +12,7 @@ struct InvestmentAccountView: View {
     @State private var vm: InvestmentsModel?
     @State private var funds: FundHoldings?
     @State private var stocks: CoreLogic.Stocks.Holdings?
+    @State private var hasStatements = false
     // Settings → Trading 212's Follow Trading 212 History switch, off by default.
     @AppStorage(CoreLogic.Trading212Sync.followHistoryKey) private var followsHistory = false
     @State private var valuing = false
@@ -112,20 +113,24 @@ struct InvestmentAccountView: View {
     }
 
     // The account's statements are imported, so its history could follow from the API.
-    private var historyNotFollowed: Bool {
-        !followsHistory && (try? CoreLogic.Trading212Sync.follows(account, in: ctx)) == true
-    }
+    private var historyNotFollowed: Bool { !followsHistory && hasStatements }
 
     private func reload() {
-        guard accountIsLive else { vm = nil; funds = nil; stocks = nil; return }
+        guard accountIsLive else { vm = nil; funds = nil; stocks = nil; hasStatements = false; return }
         let vm = InvestmentsModel.load(account: account, period: period, in: ctx)
         self.vm = vm
         funds = FundHoldings.load(for: account, in: ctx)
+        guard account.liveValueSource == CoreLogic.InvestmentRefresh.trading212Source else {
+            stocks = nil
+            hasStatements = false
+            return
+        }
         // The breakdown explains the P&L the header shows, so it takes the header's figures.
         let metrics = vm.metrics[account.id]
         stocks = CoreLogic.Stocks.holdings(
-            for: account, cache: Trading212CacheFile().load(), pnlEur: metrics?.pnlEur,
+            for: account, cache: DeviceCaches.trading212(), pnlEur: metrics?.pnlEur,
             costBasisEur: metrics?.costBasisEur, in: ctx)
+        hasStatements = (try? CoreLogic.Trading212Sync.follows(account, in: ctx)) == true
     }
 }
 

@@ -162,8 +162,8 @@ struct StockView: View {
         }
         do {
             detail = try CoreLogic.Stocks.detail(
-                for: account, instrumentKey: route.instrumentKey, cache: Trading212CacheFile().load(),
-                prices: FundPriceCacheFile().load() ?? CoreLogic.FundPriceCache(), in: ctx)
+                for: account, instrumentKey: route.instrumentKey, cache: DeviceCaches.trading212(),
+                prices: DeviceCaches.fundPrices(), in: ctx)
             problem = nil
         } catch {
             detail = nil
