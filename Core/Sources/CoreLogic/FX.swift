@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 import CoreModel
+import CoreIntegrations
 
 public struct EcbRate: Equatable, Sendable {
     public let date: Date
@@ -20,8 +21,8 @@ public enum FxError: Error, Equatable {
 }
 
 public enum FX {
-    public static let ecb90DaysURL = URL(string: "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml")!
-    public static let ecbFullURL = URL(string: "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml")!
+    public static let ecb90DaysURL = ECBClient.url(.ninetyDays)
+    public static let ecbFullURL = ECBClient.url(.all)
 
     private static let utcCalendar: Calendar = {
         var cal = Calendar(identifier: .iso8601)
@@ -51,7 +52,8 @@ public enum FX {
             for ccy in ccyMatches {
                 let code = inner.substring(with: ccy.range(at: 1))
                 let rateStr = inner.substring(with: ccy.range(at: 2))
-                guard let rate = Decimal(string: rateStr) else { continue }
+                // Decimal(string:) reads what it can of a prefix: "1,0856" would be 1.
+                guard rateStr.wholeMatch(of: /\d+(\.\d+)?/) != nil, let rate = Decimal(string: rateStr), rate > 0 else { continue }
                 out.append(EcbRate(date: date, currency: code, rate: rate))
             }
         }

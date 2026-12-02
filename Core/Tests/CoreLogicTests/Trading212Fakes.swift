@@ -102,6 +102,49 @@ actor FakeTrading212: Trading212Source {
     }
 }
 
+// Stands in for the ECB's rate files with invented rates, counting what it was asked for. A file it
+// wasn't given fails the request, as if offline.
+actor FakeECB: ECBRateSource {
+    var files: [ECBSpan: String]
+    private(set) var asked: [ECBSpan] = []
+
+    init(ninetyDays: String? = nil, all: String? = nil) {
+        files = [:]
+        files[.ninetyDays] = ninetyDays
+        files[.all] = all
+    }
+
+    func set(ninetyDays: String) { files[.ninetyDays] = ninetyDays }
+
+    func referenceRates(_ span: ECBSpan) async throws -> String {
+        asked.append(span)
+        guard let file = files[span] else { throw URLError(.notConnectedToInternet) }
+        return file
+    }
+
+    // The ECB's layout, newest day first: "yyyy-MM-dd" → currency → rate as written.
+    static func xml(_ days: [String: [String: String]]) -> String {
+        let cubes = days.keys.sorted(by: >).map { day in
+            "    <Cube time=\"\(day)\">\n"
+                + days[day]!.keys.sorted().map { "      <Cube currency=\"\($0)\" rate=\"\(days[day]![$0]!)\"/>\n" }.joined()
+                + "    </Cube>\n"
+        }.joined()
+        return """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">
+          <gesmes:subject>Reference rates</gesmes:subject>
+          <Cube>
+        \(cubes)  </Cube>
+        </gesmes:Envelope>
+        """
+    }
+
+    // A USD rate per day, beside an invented currency the ECB also publishes.
+    static func usd(_ days: [String: String]) -> String {
+        xml(days.mapValues { ["USD": $0, "ZZD": "2.0000"] })
+    }
+}
+
 // The cache in memory, counting saves.
 final class MemoryTrading212Cache: Trading212CacheStore {
     var stored: CoreLogic.Trading212Cache?

@@ -4,7 +4,8 @@ import CoreIntegrations
 extension CoreLogic {
     // What the Trading 212 refresh keeps on this device only, never synced (like fund prices, D17):
     // one positions reading per UTC day for 400 days, the reading Claude's snapshot carries, where
-    // each history request left off, and the key scopes the last run found missing (D23).
+    // each history request left off, the key scopes the last run found missing (D23), and the ECB
+    // rates the last fetch brought (D26).
     public struct Trading212Cache: Codable, Equatable, Sendable {
         // The items a history request fetched before it stopped early, and the page it goes on from.
         public struct Resume<Item: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
@@ -28,6 +29,7 @@ extension CoreLogic {
         public var dividends: Resume<Trading212Dividend>?
         public var transactions: Resume<Trading212Transaction>?
         public var missingScopes: [String] = []
+        public var ecbRates: ECBRates?
 
         public init() {}
 
@@ -56,6 +58,7 @@ extension CoreLogic {
             dividends = try? c.decodeIfPresent(Resume<Trading212Dividend>.self, forKey: .dividends)
             transactions = try? c.decodeIfPresent(Resume<Trading212Transaction>.self, forKey: .transactions)
             missingScopes = try c.decodeIfPresent([String].self, forKey: .missingScopes) ?? []
+            ecbRates = try? c.decodeIfPresent(ECBRates.self, forKey: .ecbRates)
         }
     }
 }

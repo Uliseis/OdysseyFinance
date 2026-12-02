@@ -41,6 +41,24 @@ final class FXTests: XCTestCase {
         XCTAssertEqual(dates.count, 3, "Only inner dated Cube elements should produce rows")
     }
 
+    // Read from the digits, never through a binary float: 1.0856 is 10856 × 10⁻⁴ exactly.
+    func testParseEcbXmlKeepsEveryDigit() {
+        let xml = #"<Cube><Cube time="2030-01-25"><Cube currency="USD" rate="1.0856"/><Cube currency="JPY" rate="167.81"/>"#
+            + #"<Cube currency="ZZD" rate="0.1"/></Cube></Cube>"#
+        let rates = Dictionary(uniqueKeysWithValues: FX.parseEcbXml(xml).map { ($0.currency, $0.rate) })
+        XCTAssertEqual(rates["USD"], Decimal(sign: .plus, exponent: -4, significand: 10856))
+        XCTAssertEqual(rates["JPY"], Decimal(sign: .plus, exponent: -2, significand: 16781))
+        XCTAssertEqual(rates["ZZD"], Decimal(sign: .plus, exponent: -1, significand: 1))
+    }
+
+    // A rate that isn't a plain positive decimal is left out: "1,0856" would otherwise read as 1.
+    func testParseEcbXmlLeavesOutARateThatIsntAPlainPositiveNumber() {
+        let bad = ["1,0856", "1.08x", "-1.08", "0", "0.0000", "1e2", " 1.08", ""]
+        let cubes = bad.enumerated().map { #"<Cube currency="Z\#($0.offset)Z" rate="\#($0.element)"/>"# }.joined()
+        let xml = #"<Cube><Cube time="2030-01-25">"# + cubes + #"<Cube currency="USD" rate="1.0856"/></Cube></Cube>"#
+        XCTAssertEqual(FX.parseEcbXml(xml).map(\.currency), ["USD"])
+    }
+
     func testIngestDedupesOnDateCurrency() throws {
         let ctx = try makeContext()
         let xml = try loadFixture()
