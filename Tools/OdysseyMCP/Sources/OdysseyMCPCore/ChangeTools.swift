@@ -50,7 +50,7 @@ extension ToolCatalog {
             is the anchor plus transfers, minus buys, plus sells; at is required with an amount; amountEur null clears it)
             - setCostBasisOpening {accountId, amountEur, at} (what was already paid into an investment account \
             before that day; transfers in after it add to cost basis; at is required with an amount; amountEur \
-            null clears it)
+            null clears it). For both, amountEur is 0 or more and is written rounded to the cent
             - setLiveSource {accountId, source: "funds" | "t212" | null} (where an investment account's value comes \
             from: "funds" = the phone values its fund positions from fund prices (EODHD), "t212" = the Trading 212 \
             account, null = typed valuations only. Anything else is refused; crypto sources need a quantity, so \

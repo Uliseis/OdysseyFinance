@@ -358,6 +358,38 @@ final class BridgeFundOpsTests: XCTestCase {
         XCTAssertEqual(s.funds.brokerCashAnchorAt, storedAt)
     }
 
+    // The phone's valuation screen refuses a negative figure, so one written here would make
+    // every save there fail.
+    func test_aNegativeAmount_isRefused_forTheOpeningAndTheAnchor() throws {
+        let s = try store()
+        for op in [BridgeOp.setCostBasisOpening(accountId: s.funds.id, amountEur: -5, at: BridgeFixture.utcDay(2030, 2, 1)),
+                   .setBrokerCashAnchor(accountId: s.funds.id, amountEur: d("-0.01"), at: BridgeFixture.utcDay(2030, 2, 1))] {
+            let outcome = run([op], s)
+            XCTAssertEqual(outcome.ops.first?.status, .failed, "\(op)")
+            XCTAssertEqual(outcome.ops.first?.message, "amountEur can't be negative; 0 means there was nothing")
+        }
+        XCTAssertEqual(s.funds.costBasisOpeningEur, 1000)
+        XCTAssertEqual(s.funds.costBasisOpeningAt, BridgeFixture.utcDay(2030, 1, 1))
+        XCTAssertNil(s.funds.brokerCashAnchorEur)
+        XCTAssertEqual(run([.setCostBasisOpening(accountId: s.funds.id, amountEur: 0, at: BridgeFixture.utcDay(2030, 2, 1))], s)
+            .ops.first?.status, .applied, "zero is a figure")
+    }
+
+    // The phone shows these with two decimals and would save anything finer back rounded, so
+    // they're written in cents, half up, and the preview shows what's written.
+    func test_amountsAreWrittenInCents_forTheOpeningAndTheAnchor() throws {
+        let s = try store()
+        let outcome = run([.setCostBasisOpening(accountId: s.funds.id, amountEur: d("1500.125"), at: BridgeFixture.utcDay(2030, 2, 1)),
+                           .setBrokerCashAnchor(accountId: s.funds.id, amountEur: d("250.004"), at: BridgeFixture.utcDay(2030, 2, 1))], s)
+        XCTAssertEqual(outcome.ops.map(\.status), [.applied, .applied], "\(outcome.ops)")
+        XCTAssertEqual(outcome.ops.first?.changes.first?.after, "1500.13 EUR before 2030-02-01")
+        XCTAssertEqual(outcome.ops.last?.changes.first?.after, "250 EUR at the end of 2030-02-01")
+        XCTAssertEqual(s.funds.costBasisOpeningEur, d("1500.13"))
+        XCTAssertEqual(s.funds.brokerCashAnchorEur, 250)
+        XCTAssertEqual(run([.setCostBasisOpening(accountId: s.funds.id, amountEur: d("1500.13"), at: BridgeFixture.utcDay(2030, 2, 1))], s)
+            .ops.first?.status, .skipped)
+    }
+
     func test_anAmountWithoutADay_isRefused_forTheOpeningAndTheAnchor() throws {
         let s = try store()
         for op in [BridgeOp.setCostBasisOpening(accountId: s.funds.id, amountEur: 1000, at: nil),
