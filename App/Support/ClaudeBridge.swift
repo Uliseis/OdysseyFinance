@@ -137,6 +137,8 @@ enum ClaudeBridge {
                 pensionAmount: d.string(forKey: AutomationSettings.pensionAmountKey).flatMap(CoreLogic.Transactions.parseAmount),
                 pensionSince: since > 0 ? Date(timeIntervalSince1970: since) : nil,
                 pensionDeclinedArrivals: AutomationSettings.declinedSplits.sorted()),
-            claude: ClaudeSettings.snapshotState)
+            claude: ClaudeSettings.snapshotState,
+            // Changes only on a new UTC day or when the reading says something new (D23).
+            trading212Reading: Trading212CacheFile().load()?.published)
     }
 }

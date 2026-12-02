@@ -220,4 +220,31 @@ final class BridgeSnapshotTests: XCTestCase {
         let new = try BridgeExport.make(in: f.ctx, appState: settings, redact: true, now: BridgeFixture.now)
         XCTAssertTrue(new.needsWrite(over: old))
     }
+
+    // The phone hands the snapshot the cache's published reading: a refresh that read the same
+    // figures later the same day leaves the file alone, one that read new figures rewrites it.
+    func test_needsWrite_aTrading212ReadingRepeatedTheSameDay_skips() throws {
+        let f = try BridgeFixture()
+        func reading(_ minutes: Double, value: Decimal) -> CoreLogic.T212Reading {
+            CoreLogic.T212Reading(
+                takenAt: BridgeFixture.now.addingTimeInterval(minutes * 60), summary: .init(total: value + 5, cash: 5, invested: value),
+                positions: [.init(apiTicker: "ZZA_US_EQ", isin: "ZZ0000000A00", name: "Example A", currency: "USD",
+                                  quantity: Decimal(string: "1.2345678901")!, averagePricePaid: nil, currentPrice: nil,
+                                  currentValueEur: value, totalCostEur: nil)])
+        }
+        func snapshot(_ cache: CoreLogic.Trading212Cache, minutes: Double) throws -> BridgeSnapshot {
+            var state = BridgeFixture.appState
+            state.trading212Reading = cache.published
+            return try BridgeExport.make(in: f.ctx, appState: state, redact: true,
+                                         now: BridgeFixture.now.addingTimeInterval(minutes * 60))
+        }
+        var cache = CoreLogic.Trading212Cache()
+        cache.add(reading(0, value: 100))
+        let old = try written(snapshot(cache, minutes: 0))
+
+        cache.add(reading(15, value: 100))
+        XCTAssertFalse(try snapshot(cache, minutes: 15).needsWrite(over: old))
+        cache.add(reading(30, value: 101))
+        XCTAssertTrue(try snapshot(cache, minutes: 30).needsWrite(over: old))
+    }
 }
