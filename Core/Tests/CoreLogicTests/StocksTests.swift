@@ -1,6 +1,7 @@
 import XCTest
 @testable import CoreLogic
 import CoreModel
+import CoreIntegrations
 
 // Invented tickers, ISINs and amounts only: the repository is public.
 final class StocksTests: XCTestCase {
@@ -258,6 +259,20 @@ final class StocksTests: XCTestCase {
         XCTAssertEqual(series.map(\.units), [2, 3, 3])
         XCTAssertEqual(series.map(\.valueEur), [d("23.40"), d("34.50"), d("34.50")])
         XCTAssertEqual(series.map(\.costEur), [20, 31, 31])
+    }
+
+    // Days before the first reading take the cached EODHD closes, in euros at that day's rate.
+    func test_series_valuesTheDaysBeforeTheReadingsAtTheCachedClosesInEuros() throws {
+        var cache = CoreLogic.FundPriceCache()
+        cache.stocks["ZZ0000000A00"] = .init(
+            symbol: "ZZA.US", currency: "USD", closes: [0, 1, 2].map { DailyClose(day: dayStart($0), close: d("21.70")) })
+        cache.forex["USD"] = .init(rates: [DailyClose(day: dayStart(0), close: d("1.085"))], fetchedDay: dayStart(3))
+        let events = [buy("ZZA", 0, "2", "40.00", isin: "ZZ0000000A00")]
+        let readings = [reading(3, [("ZZA_EQ", "ZZ0000000A00", "2", "41.30")])]
+        let series = try S.series(instrumentKey: "ZZA", events: events, readings: readings,
+                                  prices: cache.stockEurPrices(isin: "ZZ0000000A00"), through: at(3))
+        XCTAssertEqual(series.map(\.date), (0...3).map(dayStart))
+        XCTAssertEqual(series.map(\.valueEur), [d("40.00"), d("40.00"), d("40.00"), d("41.30")])
     }
 
     func test_series_withoutAnyValue_isEmpty() throws {

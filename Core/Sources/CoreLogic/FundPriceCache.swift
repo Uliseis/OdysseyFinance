@@ -121,6 +121,24 @@ extension CoreLogic {
             funds.compactMapValues { $0.currency == "EUR" ? $0.price : nil }
         }
 
+        // A stock's closes in euros, for Stocks.series to chart the days without a positions
+        // reading; never its P&L. A close in another currency is divided by the euro rate of its
+        // day, the latest on or before it and no more than a week old, and left out without one;
+        // pence are divided by 100 first.
+        public func stockEurPrices(isin: String) -> [Funds.PricePoint] {
+            guard let stock = stocks[isin] else { return [] }
+            guard let rateCurrency = Self.rateCurrency(for: stock.currency) else {
+                return stock.closes.map { Funds.PricePoint(date: $0.day, priceEur: $0.close) }
+            }
+            let rates = (forex[rateCurrency]?.rates ?? []).filter { $0.close > 0 }.sorted { $0.day < $1.day }
+            let unit: Decimal = stock.currency == "GBX" ? 100 : 1
+            return stock.closes.compactMap { close in
+                guard let rate = rates.last(where: { $0.day <= close.day }),
+                      Funds.days(from: rate.day, to: close.day) <= Funds.priceMaxAgeDays else { return nil }
+                return Funds.PricePoint(date: close.day, priceEur: close.close / unit / rate.close)
+            }
+        }
+
         // The currency of the euro rates that convert a price in `currency`; nil for euros. Pence
         // take the pound's.
         static func rateCurrency(for currency: String) -> String? {
