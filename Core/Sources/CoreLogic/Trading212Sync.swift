@@ -127,7 +127,7 @@ extension CoreLogic {
                 } catch let error as Trading212Error {
                     outcome.unfinished = error.status == 401 ? "the API key was rejected" : "Trading 212 answered \(error.status)"
                     // A page it no longer serves (an expired cursor, say) starts again from the top next time.
-                    if resumed, (400..<500).contains(error.status) { cache[keyPath: resume] = nil } else { keep() }
+                    if resumed, error.status == 400 || error.status == 404 { cache[keyPath: resume] = nil } else { keep() }
                     return outcome
                 } catch {
                     outcome.unfinished = error is CancellationError || (error as? URLError)?.code == .cancelled
@@ -150,7 +150,8 @@ extension CoreLogic {
             var refusals = Set<Refusal>()
             var seen = Set<String>()
             var candidates: [Candidate] = []
-            for item in items {
+            // The last page reaches past the window: what lies beyond it is already saved.
+            for item in items where date(item) >= stopBefore {
                 switch map(item) {
                 case .event(let c):
                     // Pages can shift while they're read, so an item can come twice.
