@@ -52,6 +52,39 @@ final class Trading212ClientTests: XCTestCase {
         XCTAssertNil(positions[0].averagePricePaid)
     }
 
+    // Documented as one list, but an object answer that points to more pages is followed to the end.
+    func testPagedPositionsAreFollowedToTheEnd() async throws {
+        var asked: [String] = []
+        StubURLProtocol.handler = { req in
+            asked.append(req.url!.absoluteString)
+            let first = asked.count == 1
+            let next = first ? #""/api/v0/equity/positions?cursor=2""# : "null"
+            let ticker = first ? "ZZA_US_EQ" : "ZZB_US_EQ"
+            return (200, Data(#"{"items": [{"instrument": {"ticker": "\#(ticker)"}, "quantity": 1, "walletImpact": {"currency": "EUR", "currentValue": 10}}], "nextPagePath": \#(next)}"#.utf8))
+        }
+        var c = client()
+        c.positionsPagePause = .zero
+        let positions = try await c.positions()
+        XCTAssertEqual(positions.map(\.instrument.ticker), ["ZZA_US_EQ", "ZZB_US_EQ"])
+        XCTAssertEqual(asked, ["https://live.trading212.com/api/v0/equity/positions",
+                               "https://live.trading212.com/api/v0/equity/positions?cursor=2"])
+    }
+
+    func testPositionsWithMorePagesThanReadAreIncomplete() async {
+        StubURLProtocol.handler = { _ in
+            (200, Data(#"{"items": [], "nextPagePath": "/api/v0/equity/positions?cursor=again"}"#.utf8))
+        }
+        var c = client()
+        c.positionsPagePause = .zero
+        c.positionsMaxPages = 3
+        do {
+            _ = try await c.positions()
+            XCTFail("expected an incomplete answer")
+        } catch {
+            XCTAssertEqual(error as? Trading212IncompleteAnswer, Trading212IncompleteAnswer(endpoint: .positions))
+        }
+    }
+
     func testSummaryFiguresStayCents() throws {
         let json = Data(#"{"currency": "EUR", "totalValue": 1234.56, "cash": {"availableToTrade": 0.1, "inPies": 0.2, "reservedForOrders": 0}, "investments": {"currentValue": 1234.26, "totalCost": 1000.01}}"#.utf8)
         let s = try Trading212Client.decodeSummary(json)

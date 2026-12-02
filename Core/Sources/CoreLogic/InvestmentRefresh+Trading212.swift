@@ -17,8 +17,10 @@ extension CoreLogic.InvestmentRefresh {
 
     // The summary, then the positions. The value is the positions' values plus the summary's cash,
     // each in cents, from that one reading, so a P&L breakdown from the same reading has no value
-    // check to show (D22); the summary's total is only its cross-check. Without positions the value
-    // is the summary's total in cents. The reading is cached on the device, one per UTC day (D23).
+    // check to show (D22); the summary's total is its cross-check. Without positions, or when they
+    // and the cash miss the total by more than a euro (an incomplete answer would lower the value
+    // silently), the value is the summary's total in cents. The reading is cached on the device,
+    // one per UTC day (D23).
     @MainActor
     static func readTrading212(
         keychain: any MarketKeys, source makeSource: (Trading212Credentials) -> any Trading212Source,
@@ -57,6 +59,8 @@ extension CoreLogic.InvestmentRefresh {
         } catch {
             if let scope = (error as? Trading212Error)?.missingScope {
                 run.missingScopes.append(scope)
+            } else if error is Trading212IncompleteAnswer {
+                outcome.notices.append("Trading 212's positions came in more pages than were read; the value is the summary's total.")
             } else {
                 outcome.notices.append("Trading 212 positions: \(requestProblem(error)); the value is the summary's total.")
             }
@@ -76,8 +80,16 @@ extension CoreLogic.InvestmentRefresh {
                       currency: $0.instrument.currency ?? "", quantity: $0.quantity, averagePricePaid: $0.averagePricePaid,
                       currentPrice: $0.currentPrice, currentValueEur: $0.currentValue, totalCostEur: $0.totalCost)
             }.sorted { $0.apiTicker < $1.apiTicker })
-        run.marketValueEur = reading.positions.reduce(0) { $0 + CoreLogic.Funds.cents($1.currentValueEur) }
+        let fromPositions = reading.positions.reduce(0) { $0 + CoreLogic.Funds.cents($1.currentValueEur) }
             + CoreLogic.Funds.cents(cash)
+        let total = CoreLogic.Funds.cents(summary.totalValueEur)
+        if abs(total - fromPositions) > trading212GapLimit {
+            outcome.notices.append("Trading 212's positions and cash come to \(plain(fromPositions)), "
+                + "\(plain(abs(total - fromPositions))) \(total > fromPositions ? "short of" : "over") its summary's "
+                + "\(plain(total)); the value is the summary's.")
+        } else {
+            run.marketValueEur = fromPositions
+        }
         run.cache.add(reading)
         do { try store.save(run.cache) } catch { outcome.notices.append("The Trading 212 reading wasn't cached: \(error)") }
         return run
@@ -125,6 +137,9 @@ extension CoreLogic.InvestmentRefresh {
         }
         do { try run.store.save(run.cache) } catch { outcome.notices.append("The Trading 212 cache wasn't saved: \(error)") }
     }
+
+    // Two requests a second apart move less than this; past it the positions answer may be missing some.
+    static let trading212GapLimit: Decimal = 1
 
     static func missingScopeText(_ scope: String) -> String {
         "the API key lacks \(scope); add it in Trading 212 → Settings → API"
