@@ -923,6 +923,27 @@ final class FundTradesTests: XCTestCase {
         XCTAssertNil(acc.brokerCashAnchorAt)
     }
 
+    // The valuation screen saves the anchor it loaded every time; untouched, that writes nothing.
+    func testResavingAnUnchangedBrokerCashAnchorLeavesItAlone() throws {
+        let ctx = try S.makeContext()
+        let acc = try makeInvestmentAccount(ctx)
+        let storedAt = utcDay(2030, 3, 1).addingTimeInterval(12 * 3600)
+        acc.brokerCashAnchorEur = 0
+        acc.brokerCashAnchorAt = storedAt
+        let clock = Date(timeIntervalSince1970: 1_000)
+        acc.updatedAt = clock
+        try ctx.save()
+
+        try T.setBrokerCashAnchor(acc, amountEur: 0, at: utcDay(2030, 3, 1), in: ctx)
+        XCTAssertEqual(acc.brokerCashAnchorAt, storedAt, "same UTC day: the stored instant stays")
+        XCTAssertEqual(acc.updatedAt, clock, "nothing changed, so nothing to sync")
+
+        try T.setBrokerCashAnchor(acc, amountEur: 25, at: utcDay(2030, 3, 1), in: ctx)
+        XCTAssertEqual(acc.brokerCashAnchorEur, 25)
+        XCTAssertEqual(acc.brokerCashAnchorAt, utcDay(2030, 3, 1))
+        XCTAssertNotEqual(acc.updatedAt, clock)
+    }
+
     func testCashLedgerRunsTheAnchorThroughTheAccountsTransfersAndTrades() throws {
         let ctx = try S.makeContext()
         let acc = try makeInvestmentAccount(ctx)

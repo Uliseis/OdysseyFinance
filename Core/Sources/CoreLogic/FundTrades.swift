@@ -282,8 +282,14 @@ extension CoreLogic {
         public static func setBrokerCashAnchor(
             _ account: Account, amountEur: Decimal?, at date: Date?, in ctx: ModelContext
         ) throws {
+            let day = (amountEur == nil ? nil : date).map(Funds.dayStart)
+            // Saved by the valuation screen every time, like the opening: the same figure on the
+            // same UTC day is left exactly as stored.
+            if account.brokerCashAnchorEur == amountEur, account.brokerCashAnchorAt.map(Funds.dayStart) == day {
+                return
+            }
             account.brokerCashAnchorEur = amountEur
-            account.brokerCashAnchorAt = (amountEur == nil ? nil : date).map(Funds.dayStart)
+            account.brokerCashAnchorAt = day
             try ctx.saveTouchingChanges()
         }
 
