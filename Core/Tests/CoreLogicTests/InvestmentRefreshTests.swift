@@ -196,6 +196,150 @@ final class InvestmentRefreshTests: XCTestCase {
         try ctx.save()
     }
 
+    // MARK: - Trading 212 positions and history
+
+    private typealias F = FakeTrading212
+    private let t212Now = F.at("2030-02-15T12:00:00Z")
+
+    @MainActor
+    private func t212Account(_ ctx: ModelContext, statements: Bool) throws -> Account {
+        let group = AccountGroup(name: "Invest", kind: .investment)
+        ctx.insert(group)
+        let account = Account(group: group, externalId: "t", type: .broker, institution: "T", name: "Broker",
+                              currency: "EUR", liveValueSource: R.trading212Source)
+        ctx.insert(account)
+        if statements {
+            let key = "t212:v1:00000000-aaaa-4000-8000-000000000001"
+            ctx.insert(BrokerEvent(
+                id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: key), account: account, kind: "deposit",
+                occurredAt: F.at("2030-01-02T09:00:00Z"), amount: 1000, currency: "EUR", amountEur: 1000,
+                source: "statement", importKey: key))
+        }
+        try ctx.save()
+        return account
+    }
+
+    private func positions() -> Result<[Trading212Position], any Error> {
+        .success([F.position("ZZB_US_EQ", isin: F.isinB, quantity: "3", value: "60.005"),
+                  F.position("ZZA_US_EQ", isin: F.isinA, quantity: "1.2345678901", value: "40.004")])
+    }
+
+    private let keys = StubKeys(t212: nil)
+
+    @MainActor
+    func testTheValueIsThePositionsPlusTheSummarysCashFromOneReading_andTheReadingIsCached() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: false)
+        let fake = FakeTrading212(summary: .success(F.summary(total: "105.03", cash: "5.004")), positions: positions())
+        let store = MemoryTrading212Cache()
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        XCTAssertEqual(outcome.updated, [account.id])
+        XCTAssertEqual(outcome.failures, [])
+        let v = try XCTUnwrap(CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last)
+        // 60.01 + 40.00 + 5.00, each in cents; the summary's own total is only a cross-check.
+        XCTAssertEqual(v.marketValueEur, F.d("105.01"))
+        XCTAssertEqual(v.cashValueEur, F.d("5.00"))
+
+        let reading = try XCTUnwrap(store.stored?.latest)
+        XCTAssertEqual(reading.takenAt, t212Now)
+        XCTAssertEqual(reading.summary, .init(total: F.d("105.03"), cash: F.d("5.004"), invested: nil))
+        XCTAssertEqual(reading.positions.map(\.apiTicker), ["ZZA_US_EQ", "ZZB_US_EQ"])
+        XCTAssertEqual(reading.positions[0].quantity, F.d("1.2345678901"))
+        XCTAssertEqual(reading.positions[0].currentValueEur, F.d("40.004"))
+        XCTAssertEqual(store.stored?.published, reading)
+        let asked = await fake.asked
+        XCTAssertEqual(asked, ["summary", "positions"], "no statement events: the API never starts a history")
+    }
+
+    @MainActor
+    func testWithStatementEvents_theHistoryIsFollowed() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: true)
+        let fake = FakeTrading212(
+            positions: positions(),
+            transactions: ["": F.page([F.transaction("tx-2", "2030-02-10T09:00:00Z", type: "DEPOSIT", amount: "200.00")])])
+        let store = MemoryTrading212Cache()
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        XCTAssertEqual(outcome.updated, [account.id])
+        XCTAssertEqual(outcome.failures, [])
+        XCTAssertEqual(outcome.notices, ["Broker: 1 new Trading 212 event from the API."])
+        let saved = try ctx.fetch(FetchDescriptor<BrokerEvent>()).filter { $0.source == "api" }
+        XCTAssertEqual(saved.map(\.importKey), ["t212:v1:tx-2"])
+        let asked = await fake.asked
+        XCTAssertEqual(asked, ["summary", "positions", "orders ", "dividends ", "transactions "])
+        XCTAssertEqual(store.stored?.missingScopes, [])
+    }
+
+    @MainActor
+    func testMissingScopes_stillSaveTheValue_andAreNamed() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: true)
+        let fake = FakeTrading212(
+            summary: .success(F.summary(total: "105.034", cash: "5.00")),
+            positions: .failure(Trading212Error(status: 403, body: "Scope( portfolio ) missing for API key", endpoint: .positions)),
+            dividends: ["": .failure(Trading212Error(status: 403, body: "", endpoint: .dividends))])
+        let store = MemoryTrading212Cache()
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        XCTAssertEqual(outcome.updated, [account.id])
+        XCTAssertEqual(outcome.failures, [])
+        XCTAssertEqual(outcome.notices, [
+            "The Trading 212 key lacks portfolio: add it in Trading 212 → Settings → API.",
+            "The Trading 212 key lacks history:dividends: add it in Trading 212 → Settings → API.",
+        ])
+        let v = try XCTUnwrap(CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last)
+        XCTAssertEqual(v.marketValueEur, F.d("105.03"), "without positions, the summary's total in cents")
+        XCTAssertNil(store.stored?.latest)
+        XCTAssertEqual(store.stored?.missingScopes, ["portfolio", "history:dividends"])
+    }
+
+    @MainActor
+    func testARefusedEndpointIsAFailure_andTheValueIsStillSaved() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: true)
+        let fake = FakeTrading212(positions: positions(), orders: ["": F.page([
+            F.fill("8000000001", "2030-02-10T15:00:00Z", units: "1", net: "-50", wallet: "USD"),
+        ])])
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
+                                  now: t212Now)
+        XCTAssertEqual(outcome.updated, [account.id])
+        XCTAssertEqual(outcome.failures, [
+            "Broker: Trading 212 orders not saved: activity in a USD wallet can't be followed from the API (it doesn't "
+                + "report conversions); import a statement covering it from the Mac.",
+        ])
+    }
+
+    @MainActor
+    func testAnUnreadableCacheIsANotice_andTheReadingStartsItAgain() async throws {
+        let ctx = try S.makeContext()
+        _ = try t212Account(ctx, statements: false)
+        let fake = FakeTrading212(positions: positions())
+        let store = MemoryTrading212Cache(nil)
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        XCTAssertEqual(outcome.notices, ["The Trading 212 cache couldn't be read; it starts again from this reading."])
+        XCTAssertEqual(store.stored?.readings.count, 1)
+    }
+
+    @MainActor
+    func testAFundsAccountIsUntouchedByTrading212() async throws {
+        let ctx = try S.makeContext()
+        ctx.insert(Account(externalId: "f", type: .broker, institution: "F", name: "Funds", currency: "EUR",
+                           liveValueSource: R.fundsSource))
+        try ctx.save()
+        let fake = FakeTrading212(positions: positions())
+        let store = MemoryTrading212Cache()
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        XCTAssertEqual(outcome.failures, ["Funds: add the EODHD key in Settings; not saved."])
+        let asked = await fake.asked
+        XCTAssertEqual(asked, [])
+        XCTAssertEqual(store.saves, 0)
+    }
+
     // MARK: - Background schedule
 
     private let madrid = TimeZone(identifier: "Europe/Madrid")!
@@ -237,8 +381,12 @@ private struct FailingPrices: CryptoPriceSource {
 }
 
 private struct StubKeys: MarketKeys {
-    let t212: MarketKeyError
-    func loadTrading212() throws -> Trading212Credentials { throw t212 }
+    // nil reads a key.
+    let t212: MarketKeyError?
+    func loadTrading212() throws -> Trading212Credentials {
+        if let t212 { throw t212 }
+        return Trading212Credentials(key: "k", secret: "s")
+    }
     func loadEODHD() throws -> String { throw MarketKeyError.notFound }
 }
 
