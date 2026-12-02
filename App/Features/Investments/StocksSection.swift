@@ -14,6 +14,7 @@ struct StockRoute: Hashable {
 struct StocksSection: View {
     let holdings: CoreLogic.Stocks.Holdings
     let accountId: UUID
+    var historyNotFollowed = false
     @State private var soldExpanded = false
 
     private func route(_ holding: CoreLogic.Stocks.Holding) -> StockRoute {
@@ -45,6 +46,15 @@ struct StocksSection: View {
             }
             if let cash = holdings.cashEur {
                 LabeledContent("Cash at Trading 212") { MoneyText(amount: cash) }
+            }
+            if historyNotFollowed {
+                Label {
+                    Text("New trades, dividends and cash from Trading 212 aren’t saved until Follow Trading 212 History is on in Settings → Trading 212.")
+                } icon: {
+                    Image(systemName: "clock.arrow.circlepath")
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             }
             ForEach(holdings.missingScopes, id: \.self) { scope in
                 Label {
