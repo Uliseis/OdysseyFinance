@@ -1,0 +1,117 @@
+import XCTest
+import SwiftData
+@testable import CoreIntegrations
+@testable import CoreLogic
+@testable import CoreModel
+
+// The DEBUG verify report (gate G2): every API item against the statement events, counts only.
+@MainActor
+final class Trading212VerificationTests: XCTestCase {
+    private typealias Sync = CoreLogic.Trading212Sync
+    private typealias F = FakeTrading212
+    private let now = F.at("2030-02-15T12:00:00Z")
+
+    private func setUp() throws -> (ModelContext, Account) {
+        let ctx = try TransferTestSupport.makeContext()
+        let group = AccountGroup(name: "Invest", kind: .investment)
+        ctx.insert(group)
+        let account = Account(group: group, externalId: "t212", type: .broker, institution: "Broker", name: "Stocks",
+                              currency: "EUR", liveValueSource: "t212")
+        ctx.insert(account)
+        func add(_ kind: BrokerEventKind, _ when: String, ticker: String? = nil, units: String? = nil, amount: String, key: String) {
+            ctx.insert(BrokerEvent(
+                id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: key), account: account, kind: kind.rawValue,
+                occurredAt: F.at(when), instrumentKey: ticker, ticker: ticker, isin: ticker == nil ? nil : F.isinA,
+                units: units.map(F.d), amount: F.d(amount), currency: "EUR", amountEur: F.d(amount), source: "statement",
+                importKey: key))
+        }
+        add(.deposit, "2029-12-20T09:00:00Z", amount: "1000.00", key: "t212:v1:dep-0")
+        add(.buy, "2030-01-03T14:30:15Z", ticker: "ZZA", units: "2.5", amount: "-100.00", key: "t212:v1:EOF8000000001")
+        add(.buy, "2030-01-04T10:00:00Z", ticker: "ZZA", units: "1", amount: "-40.00", key: "t212:v1:EOF0000000777")
+        add(.buy, "2030-01-05T10:00:00Z", ticker: "ZZA", units: "1", amount: "-41.00", key: "t212:v1:EOF0000000778")
+        add(.splitClose, "2030-02-01T06:00:00Z", ticker: "ZZA", units: "4.5", amount: "0", key: "t212:v1:EOF0000000779")
+        add(.splitOpen, "2030-02-01T06:00:00Z", ticker: "ZZA", units: "45", amount: "0", key: "t212:v1:EOF0000000780")
+        add(.dividend, "2030-01-20T10:00:00Z", ticker: "ZZA", units: "2.5", amount: "0.85", key: "t212:v1:dividend:x#1")
+        add(.interest, "2030-02-02T03:00:00Z", amount: "0.03", key: "t212:v1:int-ref-1")
+        add(.interest, "2030-02-03T03:00:00Z", amount: "0.03", key: "t212:v1:int-ref-2")
+        try ctx.save()
+        return (ctx, account)
+    }
+
+    func test_theReportCountsHowEveryItemMatches_andSavesNothing() async throws {
+        let (ctx, account) = try setUp()
+        let fake = FakeTrading212(
+            orders: [
+                "": F.page([
+                    F.fill("8000000009", "2030-02-10T15:00:00Z", units: "1", net: "-50"),                  // after the statements
+                    F.fill("8000000005", "2030-02-01T06:00:00Z", side: "BUY", type: "STOCK_SPLIT", units: "45", net: "0"),
+                    F.fill("8000000004", "2030-02-01T06:00:00Z", side: "SELL", type: "STOCK_SPLIT", units: "4.5", net: "0"),
+                ], next: "/p2"),
+                "/p2": F.page([
+                    F.fill("8000000003", "2030-01-05T10:00:01Z", units: "1", net: "-41.00"),              // a second off
+                    F.fill("8000000002", "2030-01-04T10:00:00Z", units: "1", net: "-40.00"),              // by fingerprint
+                    F.fill("8000000001", "2030-01-03T14:30:15Z", units: "2.5", net: "-100.00"),           // EOF<fill id>
+                    F.fill("8000000000", "2030-01-02T10:00:00Z", units: "1", net: "-9.00", wallet: "USD"), // refused
+                ]),
+            ],
+            dividends: ["": F.page([F.dividend("div-1", "2030-01-21T00:00:00Z", amount: "0.85"),          // a day off
+                                    F.dividend("div-0", "2030-01-10T00:00:00Z", amount: "0.50")])],
+            transactions: ["": F.page([
+                F.transaction("int-ref-2", "2030-02-03T03:00:00Z", type: "INTEREST_ON_FREE_CASH", amount: "0.03"),
+                F.transaction("other", "2030-02-02T03:00:00Z", type: "INTEREST_ON_FREE_CASH", amount: "0.03"),
+            ])])
+        var pauses: [Duration] = []
+        let report = try await Sync.verify(account: account, source: fake, in: ctx, now: now) { pauses.append($0) }
+
+        let orders = report.orders
+        XCTAssertEqual(orders.pages, 2)
+        XCTAssertEqual(orders.items, 7)
+        XCTAssertTrue(orders.complete)
+        XCTAssertNil(orders.problem)
+        XCTAssertEqual(orders.types, ["TRADE": 5, "STOCK_SPLIT": 2])
+        XCTAssertEqual(orders.refused, 1)
+        XCTAssertEqual(orders.matchedByKey, 0)
+        XCTAssertEqual(orders.matchedByStatementKeyForm, ["EOF<fill id>": 1])
+        XCTAssertEqual(orders.matchedByFingerprint, 3, "the 4 January buy and both split legs")
+        XCTAssertEqual(orders.unmatched, ["buy": 1])
+        XCTAssertEqual(orders.nearMisses, ["buy": 1])
+        XCTAssertEqual(orders.newerThanStatements, 1)
+        XCTAssertEqual(orders.statementRowsWithoutTwin, ["buy": 1])
+        XCTAssertEqual(orders.oldestItemDaysAgo, 44)
+        XCTAssertEqual(orders.reachesFirstStatementRow, true)
+        XCTAssertEqual(report.splitsReproduced, true)
+
+        XCTAssertEqual(report.dividends.unmatched, ["dividend": 2])
+        XCTAssertEqual(report.dividends.nearMisses, ["dividend": 1])
+        XCTAssertEqual(report.dividends.statementRowsWithoutTwin, ["dividend": 1])
+
+        XCTAssertEqual(report.transactions.matchedByKey, 1)
+        XCTAssertEqual(report.transactions.matchedByFingerprint, 1)
+        XCTAssertEqual(report.transactions.reachesFirstStatementRow, false, "the deposit is older than anything the API gave")
+        XCTAssertEqual(report.transactions.statementRowsWithoutTwin, [:], "the deposit is out of the API's reach")
+
+        // Between every request, inside 20 a minute.
+        XCTAssertEqual(pauses.count, 3)
+        XCTAssertTrue(pauses.allSatisfy { $0 >= .seconds(3) })
+        XCTAssertTrue(try ctx.fetch(FetchDescriptor<BrokerEvent>()).allSatisfy { $0.source == "statement" })
+
+        let json = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
+        XCTAssertFalse(json.contains("ZZA") || json.contains("8000000") || json.contains("100"), "counts and booleans only")
+    }
+
+    func test_aRateLimitWaitsAMinuteAndTriesAgain_andAMissingScopeIsTheProblem() async throws {
+        let (ctx, account) = try setUp()
+        let fake = FakeTrading212(
+            orders: ["": .failure(Trading212Error(status: 429, body: "", endpoint: .orders))],
+            dividends: ["": .failure(Trading212Error(status: 403, body: "", endpoint: .dividends))])
+        var pauses: [Duration] = []
+        let report = try await Sync.verify(account: account, source: fake, in: ctx, now: now) { pauses.append($0) }
+
+        XCTAssertEqual(report.orders.problem, "rate limited")
+        XCTAssertFalse(report.orders.complete)
+        XCTAssertEqual(pauses.filter { $0 >= .seconds(60) }.count, 2, "two waits of a minute, then it gives up")
+        XCTAssertEqual(report.dividends.problem, "the key lacks history:dividends")
+        XCTAssertTrue(report.transactions.complete)
+        XCTAssertNil(report.splitsReproduced)
+    }
+}

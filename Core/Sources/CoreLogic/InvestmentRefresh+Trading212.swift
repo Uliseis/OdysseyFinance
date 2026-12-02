@@ -93,6 +93,8 @@ extension CoreLogic.InvestmentRefresh {
         let following = accounts.filter { (try? CoreLogic.Trading212Sync.follows($0, in: ctx)) == true }
         if following.count > 1 {
             outcome.failures.append("More than one account valued from Trading 212 holds its statements; its history isn't followed.")
+        } else if !following.isEmpty, CoreLogic.Trading212Sync.held {
+            outcome.notices.append("Trading 212's history isn't followed while it's being verified.")
         } else if let account = following.first {
             let name = account.displayName
             let sync = await CoreLogic.Trading212Sync.run(
