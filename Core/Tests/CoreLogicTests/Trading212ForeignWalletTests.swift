@@ -163,6 +163,39 @@ final class Trading212ForeignWalletTests: XCTestCase {
         XCTAssertEqual(saved.fxRateUsed, mac.fxRateUsed)
     }
 
+    // On one account: the sync waits on a dollar item, the Mac imports a statement covering it once the ECB has published
+    // its day, and the next sync finds it saved, with the euros the phone would have given it.
+    func test_anItemTheSyncWaitedOn_thatAStatementThenBrings_isMatchedNextTime() async throws {
+        let (ctx, account) = try setUp()
+        let deposit = "00000000-dddd-4000-8000-000000000001", interest = "00000000-dddd-4000-8000-000000000002"
+        let fake = FakeTrading212(transactions: ["": F.page([
+            F.transaction(interest, "2030-02-15T03:00:00Z", type: "INTEREST_ON_FREE_CASH", amount: "0.37", currency: "USD"),
+            F.transaction(deposit, "2030-02-14T10:00:00Z", type: "DEPOSIT", amount: "200.00"),
+        ])])
+        let ecb = FakeECB(ninetyDays: published(through: "2030-02-14"))
+        var cache = CoreLogic.Trading212Cache()
+        let first = await run(fake, ecb, account, ctx, cache: &cache)
+        XCTAssertEqual(first.endpoint(.transactions)?.inserted, 1)
+        XCTAssertEqual(first.endpoint(.transactions)?.waiting, 1)
+
+        let summary = try importStatement([
+            ["Action": "Deposit", "time": "2030-02-14 10:00:00", "ID": deposit, "Total": "200.00", "Currency (Total)": "EUR"],
+            ["Action": "Interest on cash", "time": "2030-02-15 03:00:00", "ID": interest, "Total": "0.37", "Currency (Total)": "USD"],
+        ], xml: published(through: "2030-02-15"), into: account, ctx)
+        XCTAssertEqual(summary.counts.map { "\($0.kind.rawValue) \($0.new)/\($0.alreadySaved)" }, ["interest 1/0", "deposit 0/1"])
+
+        await ecb.set(ninetyDays: published(through: "2030-02-15"))
+        let next = await run(fake, ecb, account, ctx, cache: &cache, at: F.at("2030-02-15T18:00:00Z"))
+        XCTAssertNil(next.endpoint(.transactions)?.refused)
+        XCTAssertEqual(next.endpoint(.transactions)?.inserted, 0)
+        XCTAssertEqual(next.endpoint(.transactions)?.alreadySaved, 2)
+        XCTAssertEqual(next.endpoint(.transactions)?.waiting, 0)
+        let saved = try ctx.fetch(FetchDescriptor<BrokerEvent>()).filter { $0.kind == "interest" && $0.currency == "USD" }
+        XCTAssertEqual(saved.map(\.source), ["statement"], "once")
+        XCTAssertEqual(saved.first?.amountEur, F.d("0.34"), "0.37 ÷ 1.0911, as the phone values it")
+        XCTAssertEqual(saved.first?.fxRateUsed, F.d("1.0911"))
+    }
+
     // A Saturday has no rate of its own: it takes Friday's once Monday's publication shows none came between.
     func test_aWeekendItem_takesFridaysRate_onceALaterPublicationExists() async throws {
         let (ctx, account) = try setUp()
