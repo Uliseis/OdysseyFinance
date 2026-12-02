@@ -103,6 +103,9 @@ extension CoreLogic {
         }
 
         public static let maxRateAgeDays = 7
+        // A statement and the API can place the same event a second apart, so what's that close to the
+        // edge of what statements cover counts as covered: refused rather than saved twice (D23).
+        static let clockSlack: TimeInterval = 2
 
         public struct CurrencyDay: Hashable, Comparable, Sendable {
             public let day: String
@@ -301,7 +304,9 @@ extension CoreLogic {
                 for i in files[row.importKey]! { firstNew[i] = min(firstNew[i] ?? row.occurredAt, row.occurredAt) }
             }
             var spans: [Int: ClosedRange<Date>] = [:]
-            for (i, first) in firstNew { spans[i] = first...max(first, lastRow[i]!) }
+            for (i, first) in firstNew {
+                spans[i] = first.addingTimeInterval(-clockSlack)...max(first, lastRow[i]!).addingTimeInterval(clockSlack)
+            }
             let unmatchedByAPI = toInsert.filter { row in
                 guard row.currency == eur else { return false }
                 let covered = files[row.importKey]!.compactMap { spans[$0] }

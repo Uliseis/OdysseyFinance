@@ -517,12 +517,31 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertEqual(error, .unmatchedByAPI(["t212:v1:EOF0000000001", "t212:v1:dividend:2030-01-20T10:00:00:ZZA:2.5:EUR0.85#1"]))
         XCTAssertFalse(try events(ctx).contains { $0.source == "statement" })
 
-        // After the API's newest event of its kind, a row is new.
+        // More than two seconds from the unmatched API buy, a row is new.
         var later = S.buyEur
         later["ID"] = "EOF0000000098"
-        later["time"] = "2030-01-03 14:30:17"
+        later["time"] = "2030-01-03 14:30:19"
         let s = try B.importStatements(csvs: [S.csv(S.older, [later])], ecbRates: [], into: account, in: ctx, now: now)
         XCTAssertEqual(count(s, .buy)?.new, 1)
+    }
+
+    // Clocks can differ by a second: an unmatched API event up to two seconds outside a statement's
+    // span still counts as covered by it.
+    func test_aSpanReachesTwoSecondsEitherSide() throws {
+        func refused(apiAt time: String) throws -> Bool {
+            let ctx = try TransferTestSupport.makeContext()
+            let account = try makeAccount(ctx)
+            apiEvent(ctx, account, .buy, time, key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "2.5",
+                     amount: "-100.00", importKey: "t212:v1:fill:8000000001")
+            try ctx.save()
+            return importError {
+                try B.importStatements(csvs: [S.csv(S.older, [S.buyEur])], ecbRates: [], into: account, in: ctx, now: now)
+            } != nil
+        }
+        XCTAssertTrue(try refused(apiAt: "2030-01-03 14:30:17"), "two seconds after the only row")
+        XCTAssertTrue(try refused(apiAt: "2030-01-03 14:30:13"), "two seconds before it")
+        XCTAssertFalse(try refused(apiAt: "2030-01-03 14:30:18"))
+        XCTAssertFalse(try refused(apiAt: "2030-01-03 14:30:12"))
     }
 
     // The API may never list ADR fees: a kind it saved nothing of in the statement's span refuses nothing.
