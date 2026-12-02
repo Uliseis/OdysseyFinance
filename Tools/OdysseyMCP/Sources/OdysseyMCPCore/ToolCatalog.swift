@@ -115,7 +115,8 @@ public final class ToolCatalog {
              A Trading 212 account's stocks, rebuilt first in first out from its broker events, never from \
              Trading 212's average-cost figures: per stock (instrumentKey is the statement's ticker, which \
              survives an ISIN change) units, cost, average price, realised gain and net dividends, plus value \
-             and unrealised gain from the phone's latest positions reading. Cash per wallet currency. Where \
+             and unrealised gain from the phone's latest positions reading (a stock held in the dollar wallet \
+             is in euros there at the ECB rate of the reading's day, which the reading keeps). Cash per wallet currency. Where \
              the P&L comes from: unrealised + realised + dividends + interest − fees + currency effect (the \
              dollar wallet at each day's ECB rate) + paid-in difference (broker deposits less withdrawals \
              minus the app's cost basis: a transfer leg missing or in transit) + not explained. Not explained \

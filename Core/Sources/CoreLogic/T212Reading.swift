@@ -28,11 +28,20 @@ extension CoreLogic {
             public var currentPrice: Decimal?
             public var currentValueEur: Decimal
             public var totalCostEur: Decimal?
+            // A position in another wallet: its currency, and the ECB rate (units per euro) and publication day its
+            // value and cost were turned into euros at, in cents (D26). nil for the euro wallet.
+            public var walletCurrency: String?
+            public var ecbRate: Decimal?
+            public var ecbRateDay: Date?
 
             public init(
                 apiTicker: String, isin: String?, name: String?, currency: String, quantity: Decimal,
-                averagePricePaid: Decimal?, currentPrice: Decimal?, currentValueEur: Decimal, totalCostEur: Decimal?
+                averagePricePaid: Decimal?, currentPrice: Decimal?, currentValueEur: Decimal, totalCostEur: Decimal?,
+                walletCurrency: String? = nil, ecbRate: Decimal? = nil, ecbRateDay: Date? = nil
             ) {
+                self.walletCurrency = walletCurrency
+                self.ecbRate = ecbRate
+                self.ecbRateDay = ecbRateDay
                 self.apiTicker = apiTicker
                 self.isin = isin
                 self.name = name

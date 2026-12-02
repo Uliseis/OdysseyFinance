@@ -411,6 +411,95 @@ final class InvestmentRefreshTests: XCTestCase {
         XCTAssertEqual(outcome.failures, ["Broker: Trading 212 orders not saved: Trading 212 reports SPIN_OFF, which the app doesn't model."])
     }
 
+    // A stock bought from the dollar wallet is valued in dollars: the reading takes it in euros at the ECB rate of the
+    // reading's day (the last published on or before it, at most a week older), in cents, with the rate (D26).
+    @MainActor
+    func testAPositionInADollarWallet_isReadInEurosAtTheECBRate() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: false)
+        let fake = FakeTrading212(
+            summary: .success(F.summary(total: "105.00", cash: "5.00")),
+            positions: .success([F.position("ZZA_US_EQ", isin: F.isinA, quantity: "1", value: "40.004"),
+                                 F.position("ZZB_US_EQ", isin: F.isinB, quantity: "2", value: "65.40", wallet: "USD")]))
+        let ecb = FakeECB(ninetyDays: FakeECB.usd(["2030-02-13": "1.0880", "2030-02-14": "1.0900"]))
+        let store = MemoryTrading212Cache()
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: ecb, now: t212Now)
+        XCTAssertEqual(outcome.notices, [])
+        let reading = try XCTUnwrap(store.stored?.latest)
+        let usd = try XCTUnwrap(reading.positions.first { $0.apiTicker == "ZZB_US_EQ" })
+        XCTAssertEqual(usd.currentValueEur, F.d("60.00"), "65.40 ÷ 1.0900, the 14th's rate: the 15th's isn't out at noon")
+        XCTAssertEqual(usd.totalCostEur, F.d("8.26"), "9 ÷ 1.0900 in cents")
+        XCTAssertEqual(usd.walletCurrency, "USD")
+        XCTAssertEqual(usd.ecbRate, F.d("1.0900"))
+        XCTAssertEqual(usd.ecbRateDay, FX.isoDayToDate("2030-02-14"))
+        let eur = try XCTUnwrap(reading.positions.first { $0.apiTicker == "ZZA_US_EQ" })
+        XCTAssertNil(eur.walletCurrency, "a euro position reads as before")
+        XCTAssertEqual(eur.currentValueEur, F.d("40.004"))
+        let v = try XCTUnwrap(CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last)
+        XCTAssertEqual(v.marketValueEur, F.d("105.00"), "40.00 + 60.00 + 5.00")
+    }
+
+    // Without a rate from the week up to the reading, nothing is guessed: the summary's total, as before.
+    @MainActor
+    func testAPositionInADollarWalletWithoutARate_leavesTheValueAtTheSummarysTotal() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: false)
+        let fake = FakeTrading212(
+            summary: .success(F.summary(total: "105.034", cash: "5.00")),
+            positions: .success([F.position("ZZB_US_EQ", isin: F.isinB, quantity: "2", value: "65.40", wallet: "USD")]))
+        let store = MemoryTrading212Cache()
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: FakeECB(),
+                                  now: t212Now)
+        XCTAssertEqual(outcome.notices.count, 1)
+        XCTAssertTrue(outcome.notices[0].hasPrefix("Trading 212 valued its positions in USD, not euros, and there is no ECB rate "
+            + "from the week up to the reading ("), outcome.notices[0])
+        XCTAssertTrue(outcome.notices[0].hasSuffix("); the value is the summary's total."), outcome.notices[0])
+        XCTAssertNil(store.stored?.latest)
+        XCTAssertEqual(try CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last?.marketValueEur, F.d("105.03"))
+    }
+
+    // A stock bought from the dollar wallet after a conversion the API reported: the reading values it at the ECB rate,
+    // the history at each day's, and the breakdown adds up with the currency effect explained. By hand: EUR 1000 − 200 =
+    // 800.00; USD 215.68 − 100 = 115.68, worth 106.13 at 1.0900; the stock cost 100 ÷ 1.0820 = 92.42 and is worth
+    // 109 ÷ 1.0900 = 100.00; U 7.58, fees 0.30 (0.32 USD at 1.0800), X 106.13 − 199.70 + 92.42 = −1.15; 7.58 − 0.30 − 1.15 = 6.13.
+    @MainActor
+    func testADollarWalletHolding_addsUpInTheBreakdown() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: true)
+        let fake = FakeTrading212(
+            summary: .success(F.summary(total: "1006.13", cash: "906.13")),
+            positions: .success([F.position("ZZB_US_EQ", isin: F.isinB, quantity: "1", value: "109.00", wallet: "USD")]),
+            orders: ["": F.page([F.fill("8000000050", "2030-02-11T15:00:00Z", ticker: "ZZB_US_EQ", isin: F.isinB, units: "1",
+                                        net: "-100.00", wallet: "USD")])],
+            transactions: ["": F.page([
+                F.transaction("cv-1f", "2030-02-10T10:00:00Z", type: "FEE", amount: "-0.32", currency: "USD"),
+                F.transaction("cv-1d", "2030-02-10T10:00:00Z", type: "DEPOSIT", amount: "216.00", currency: "USD"),
+                F.transaction("cv-1w", "2030-02-10T10:00:00Z", type: "WITHDRAW", amount: "-200.00"),
+            ])])
+        let ecb = FakeECB(ninetyDays: FakeECB.usd(["2030-02-10": "1.0800", "2030-02-11": "1.0820", "2030-02-14": "1.0900"]))
+        let store = MemoryTrading212Cache()
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, ecb: ecb,
+                                  followTrading212History: true, now: t212Now)
+        XCTAssertEqual(outcome.failures, [])
+        XCTAssertEqual(try CoreLogic.Investments.listValuations(for: [account.id], in: ctx).last?.marketValueEur, F.d("1006.13"))
+        let asked = await ecb.asked
+        XCTAssertEqual(asked, [.ninetyDays], "one fetch values the reading, the history and the cash")
+
+        let holdings = try XCTUnwrap(CoreLogic.Stocks.holdings(for: account, cache: store.stored, pnlEur: F.d("6.13"),
+                                                               costBasisEur: F.d("1000.00"), in: ctx))
+        let b = try XCTUnwrap(holdings.breakdown, holdings.problem ?? "")
+        XCTAssertEqual(b.unrealisedEur, F.d("7.58"))
+        XCTAssertEqual(b.feesEur, F.d("0.30"))
+        XCTAssertEqual(b.currencyEur, F.d("-1.15"))
+        XCTAssertEqual(b.walletsEur["USD"], F.d("106.13"))
+        XCTAssertEqual(b.units, [.init(instrumentKey: "ZZB_US_EQ", ledgerUnits: 1, readingUnits: 1)])
+        XCTAssertEqual(b.failing, [])
+        XCTAssertTrue(b.addsUp)
+    }
+
     // A dollar item whose day the ECB hasn't published yet waits quietly, since that's routine (a weekend, the hours
     // before the day's publication); a fetch that fails is named, as a notice, not a failure (D26).
     @MainActor
