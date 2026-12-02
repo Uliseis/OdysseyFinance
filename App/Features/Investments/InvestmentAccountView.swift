@@ -12,6 +12,8 @@ struct InvestmentAccountView: View {
     @State private var vm: InvestmentsModel?
     @State private var funds: FundHoldings?
     @State private var stocks: CoreLogic.Stocks.Holdings?
+    // Settings → Trading 212's Follow Trading 212 History switch, off by default.
+    @AppStorage(CoreLogic.Trading212Sync.followHistoryKey) private var followsHistory = false
     @State private var valuing = false
 
     init(account: Account, period: CoreLogic.Investments.Period) {
@@ -75,7 +77,8 @@ struct InvestmentAccountView: View {
                 FundsSection(holdings: funds, onImport: nil).id("funds")
             }
             if let stocks {
-                StocksSection(holdings: stocks, accountId: account.id).id("stocks")
+                StocksSection(holdings: stocks, accountId: account.id, historyNotFollowed: historyNotFollowed)
+                    .id("stocks")
             }
             if accountIsLive {
                 Section {
@@ -106,6 +109,11 @@ struct InvestmentAccountView: View {
         .sheet(isPresented: $valuing) { RecordValuationView(account: account) }
         .onChange(of: period) { reload() }
         .reloadOnModelChange { reload() }
+    }
+
+    // The account's statements are imported, so its history could follow from the API.
+    private var historyNotFollowed: Bool {
+        !followsHistory && (try? CoreLogic.Trading212Sync.follows(account, in: ctx)) == true
     }
 
     private func reload() {
