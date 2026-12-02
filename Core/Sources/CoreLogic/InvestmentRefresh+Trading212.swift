@@ -19,12 +19,14 @@ extension CoreLogic.InvestmentRefresh {
     // each in cents, from that one reading, so a P&L breakdown from the same reading has no value
     // check to show (D22); the summary's total is its cross-check. Without positions, or when they
     // and the cash miss the total by more than trading212GapLimit (an incomplete answer would lower
-    // the value silently), the value is the summary's total in cents. The reading is cached on the
-    // device, one per UTC day (D23).
+    // the value silently), the value is the summary's total in cents. A position in another wallet
+    // is read in euros at the ECB rate of the reading's day, as that wallet's cash is (D26); without
+    // one, the value is the summary's total. The reading is cached on the device, one per UTC day
+    // (D23).
     @MainActor
     static func readTrading212(
         keychain: any MarketKeys, source makeSource: (Trading212Credentials) -> any Trading212Source,
-        store: any Trading212CacheStore, now: Date, outcome: inout Outcome
+        store: any Trading212CacheStore, ecb: any ECBRateSource, now: Date, outcome: inout Outcome
     ) async -> Trading212Run? {
         let source: any Trading212Source
         do {
@@ -67,18 +69,29 @@ extension CoreLogic.InvestmentRefresh {
             return run
         }
         let wallets = Set(positions.map(\.walletCurrency)).subtracting(["EUR"])
-        guard wallets.isEmpty else {
-            outcome.notices.append("Trading 212 valued its positions in \(wallets.sorted().joined(separator: ", ")), not euros; "
-                + "the value is the summary's total.")
-            return run
+        var rates: [String: EcbRate] = [:]
+        if !wallets.isEmpty {
+            let got = await CoreLogic.ECBRates.ensureLatest(wallets, on: now, kept: run.cache.ecbRates, source: ecb, now: now)
+            run.cache.ecbRates = got.rates
+            rates = CoreLogic.Trading212Reconciliation.walletRates(got.rates?.all ?? [], for: wallets, on: now)
+            let unrated = wallets.subtracting(rates.keys)
+            guard unrated.isEmpty else {
+                let why = got.problem.map { "the ECB's rates couldn't be fetched: \($0)" } ?? "none is published"
+                outcome.notices.append("Trading 212 valued its positions in \(unrated.sorted().joined(separator: ", ")), not "
+                    + "euros, and there is no ECB rate from the week up to the reading (\(why)); the value is the summary's total.")
+                return run
+            }
         }
         // Sorted, so a reading that says nothing new compares equal to the one before.
         let reading = CoreLogic.T212Reading(
             takenAt: now, summary: .init(total: summary.totalValueEur, cash: cash, invested: summary.investedEur),
-            positions: positions.map {
-                .init(apiTicker: $0.instrument.ticker, isin: $0.instrument.isin, name: $0.instrument.name,
-                      currency: $0.instrument.currency ?? "", quantity: $0.quantity, averagePricePaid: $0.averagePricePaid,
-                      currentPrice: $0.currentPrice, currentValueEur: $0.currentValue, totalCostEur: $0.totalCost)
+            positions: positions.map { p in
+                let rate = rates[p.walletCurrency]
+                func eur(_ value: Decimal) -> Decimal { rate.map { CoreLogic.Funds.cents(value / $0.rate) } ?? value }
+                return .init(apiTicker: p.instrument.ticker, isin: p.instrument.isin, name: p.instrument.name,
+                             currency: p.instrument.currency ?? "", quantity: p.quantity, averagePricePaid: p.averagePricePaid,
+                             currentPrice: p.currentPrice, currentValueEur: eur(p.currentValue), totalCostEur: p.totalCost.map(eur),
+                             walletCurrency: rate.map { _ in p.walletCurrency }, ecbRate: rate?.rate, ecbRateDay: rate?.date)
             }.sorted { $0.apiTicker < $1.apiTicker })
         let fromPositions = reading.positions.reduce(0) { $0 + CoreLogic.Funds.cents($1.currentValueEur) }
             + CoreLogic.Funds.cents(cash)

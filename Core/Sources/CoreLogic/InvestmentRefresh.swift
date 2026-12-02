@@ -267,7 +267,7 @@ extension CoreLogic {
             var t212: Trading212Run?
             if accounts.contains(where: { $0.liveValueSource == trading212Source }) {
                 t212 = await readTrading212(
-                    keychain: keychain, source: makeTrading212, store: trading212Cache, now: now, outcome: &outcome)
+                    keychain: keychain, source: makeTrading212, store: trading212Cache, ecb: ecb, now: now, outcome: &outcome)
             }
 
             let fundAccounts = accounts.filter { $0.liveValueSource == fundsSource }
