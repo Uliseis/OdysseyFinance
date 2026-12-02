@@ -17,30 +17,49 @@ extension View {
 private struct ReloadOnModelChange: ViewModifier {
     let action: @MainActor () -> Void
     @Environment(\.scenePhase) private var scenePhase
-    @State private var gate = CoreLogic.ReloadGate()
-    @State private var timer: Task<Void, Never>?
+    // A class nothing observes: a save updates it without redrawing the view.
+    @State private var reloader = Reloader()
 
     func body(content: Content) -> some View {
         content
-            // didSave is posted on the saving context's thread.
-            .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave)
-                .receive(on: DispatchQueue.main)) { _ in
-                run(gate.storeChanged(at: .now))
-            }
-            .onAppear {
-                gate.appeared(active: scenePhase == .active, at: .now)
-                armTimer()
-            }
-            .onDisappear {
-                gate.disappeared()
-                armTimer()
-            }
-            .onChange(of: scenePhase) { _, phase in
-                run(gate.phaseChanged(active: phase == .active, at: .now))
-            }
+            .onReceive(Reloader.saves) { _ in reloader.storeChanged(action) }
+            .onAppear { reloader.appeared(active: scenePhase == .active, action) }
+            .onDisappear { reloader.disappeared() }
+            .onChange(of: scenePhase) { _, phase in reloader.phaseChanged(active: phase == .active, action) }
+    }
+}
+
+@MainActor
+private final class Reloader {
+    // One publisher for every view and redraw, so onReceive never resubscribes and drops a save
+    // already queued on main. didSave is posted on the saving context's thread.
+    static let saves = NotificationCenter.default.publisher(for: ModelContext.didSave)
+        .receive(on: DispatchQueue.main)
+
+    private var gate = CoreLogic.ReloadGate()
+    private var timer: Task<Void, Never>?
+    // The latest closure the view handed over, for the timer.
+    private var action: @MainActor () -> Void = {}
+
+    func storeChanged(_ action: @escaping @MainActor () -> Void) {
+        run(gate.storeChanged(at: .now), action)
     }
 
-    private func run(_ reloadNow: Bool) {
+    func appeared(active: Bool, _ action: @escaping @MainActor () -> Void) {
+        run(gate.appeared(active: active, at: .now), action)
+    }
+
+    func phaseChanged(active: Bool, _ action: @escaping @MainActor () -> Void) {
+        run(gate.phaseChanged(active: active, at: .now), action)
+    }
+
+    func disappeared() {
+        gate.disappeared()
+        armTimer()
+    }
+
+    private func run(_ reloadNow: Bool, _ action: @escaping @MainActor () -> Void) {
+        self.action = action
         if reloadNow { action() }
         armTimer()
     }
@@ -54,13 +73,13 @@ private struct ReloadOnModelChange: ViewModifier {
             return
         }
         guard timer == nil else { return }
-        timer = Task {
-            while let deadline = gate.deadline {
+        timer = Task { [weak self] in
+            while let deadline = self?.gate.deadline {
                 try? await Task.sleep(until: deadline, clock: .continuous)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
                 if gate.deadlinePassed(at: .now) { action() }
             }
-            timer = nil
+            self?.timer = nil
         }
     }
 }
