@@ -143,6 +143,9 @@ extension CoreLogic.Stocks {
         // Tax withheld from the dividends counted, by currency.
         public let withheld: [String: Decimal]
         public let series: [CoreLogic.Funds.FundDay]
+        // Why there's no chart: it runs to now, so an incomplete history after the reading, which
+        // the figures don't count yet, stops it.
+        public let seriesProblem: String?
         public let annualReturn: CoreLogic.Investments.AnnualReturn?
         // A held stock listed in the reading, without its year of prices or the rates they need.
         public let wantsYear: Bool
@@ -201,11 +204,17 @@ extension CoreLogic.Stocks {
                     isin: readingIsin, currency: currency, held: holding.position.isHeld, cache: prices, now: now)
             }
         } ?? false
+        var chart: [CoreLogic.Funds.FundDay] = [], chartProblem: String?
+        do {
+            chart = try series(instrumentKey: key, events: events, readings: readings,
+                               prices: isin.map { prices.stockEurPrices(isin: $0) } ?? [], through: now)
+        } catch {
+            chartProblem = "\(error)"
+        }
         return Detail(
             holding: holding, readingAt: readings.map(\.takenAt).max(),
             trades: trades.reversed(), dividends: dividends.reversed(), withheld: withheld,
-            series: try series(instrumentKey: key, events: events, readings: readings,
-                               prices: isin.map { prices.stockEurPrices(isin: $0) } ?? [], through: now),
+            series: chart, seriesProblem: chartProblem,
             annualReturn: try annualReturn(instrumentKey: key, events: counted, valueEur: holding.valueEur, now: asOf ?? now),
             wantsYear: wantsYear)
     }

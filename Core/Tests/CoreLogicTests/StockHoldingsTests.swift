@@ -221,6 +221,25 @@ final class StockHoldingsTests: XCTestCase {
         XCTAssertEqual(a.holding.unrealisedEur, d("15.56"))
     }
 
+    // The rows count up to the reading and the chart runs to now, so a gap after the reading costs
+    // the chart only: the stock's figures are its row's, and the chart says why it's missing.
+    func test_anIncompleteHistoryAfterTheReading_leavesTheFigures_andNamesWhyThereIsNoChart() throws {
+        let oversold = event(.sell, 11, key: "ZZA", units: "7", "250.00", id: "S9")
+        let row = try XCTUnwrap(holdings(history() + [oversold], readings: [earlier, latest]).held.first { $0.id == "ZZA" })
+        let a = try XCTUnwrap(try S.detail(
+            instrumentKey: "ZZA", events: history() + [oversold], readings: [earlier, latest], valuation: nil,
+            prices: CoreLogic.FundPriceCache(), now: at(12)))
+        XCTAssertEqual(a.holding, row)
+        XCTAssertEqual(a.series, [])
+        XCTAssertTrue(a.seriesProblem?.contains("History incomplete for ZZA") == true, a.seriesProblem ?? "")
+        XCTAssertEqual(a.trades.first?.afterAsOf, true)
+        XCTAssertNil(a.trades.first?.realisedEur, "a sale of more than is held realises nothing")
+        XCTAssertEqual(a.trades.dropFirst().first?.realisedEur, d("30.00"))
+        XCTAssertNil(try XCTUnwrap(try S.detail(
+            instrumentKey: "ZZA", events: history(), readings: [earlier, latest], valuation: nil,
+            prices: CoreLogic.FundPriceCache(), now: at(12))).seriesProblem)
+    }
+
     // Before the readings, a day takes its value from the stock's euro price.
     func test_theSeriesTakesThePricesBeforeTheReadings() throws {
         var cache = CoreLogic.FundPriceCache()
