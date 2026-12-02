@@ -557,6 +557,86 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertEqual(count(s, .fee)?.new, 1)
     }
 
+    // A limit row is timed when the order was placed and the API's fill when it filled (D25): the row whose ID is
+    // "EOF" and the fill's id is the event the sync saved, whether the statement ends before the fill or covers it.
+    func test_aRowWhoseIDNamesAFillTheAPISaved_isThatFill_whereverTheStatementEnds() throws {
+        var limit = S.buyEur
+        limit["Action"] = "Limit buy"
+        limit["ID"] = "EOF7000000001"
+        limit["time"] = "2030-01-09 22:00:00"
+        limit["No. of shares"] = "1.0000000000"
+        limit["Total"] = "30.00"
+        for rows in [[S.deposit, limit], [S.deposit, limit, S.withdrawal]] {
+            let ctx = try TransferTestSupport.makeContext()
+            let account = try makeAccount(ctx)
+            apiEvent(ctx, account, .buy, "2030-01-10 09:00:00", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "1",
+                     amount: "-30.00", importKey: "t212:v1:fill:7000000001")
+            try ctx.save()
+            let s = try B.importStatements(csvs: [S.csv(S.newer, rows)], ecbRates: [], into: account, in: ctx, now: now)
+            XCTAssertEqual(count(s, .buy)?.saved, 1)
+            XCTAssertEqual(try events(ctx).filter { $0.kind == "buy" }.map(\.importKey), ["t212:v1:fill:7000000001"])
+        }
+    }
+
+    // A market fill a second off its row, inside the statement's span.
+    func test_aRowASecondOffTheAPIFillItsIDNames_isThatFill() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .buy, "2030-01-03 14:30:16", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "2.5",
+                 amount: "-100.00", importKey: "t212:v1:fill:0000000001")
+        try ctx.save()
+        let s = try B.importStatements(csvs: [S.csv(S.newer, [S.deposit, S.buyEur, S.withdrawal])], ecbRates: [],
+                                       into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .buy)?.saved, 1)
+        XCTAssertEqual(count(s, .withdrawal)?.new, 1)
+    }
+
+    func test_aRowWhoseIDNamesAnAPIFillWithOtherUnitsOrCash_isRefusedAsChanged() throws {
+        for (units, amount) in [("2.4", "-100.00"), ("2.5", "-100.01")] {
+            let ctx = try TransferTestSupport.makeContext()
+            let account = try makeAccount(ctx)
+            apiEvent(ctx, account, .buy, "2030-01-03 14:30:15", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: units,
+                     amount: amount, importKey: "t212:v1:fill:0000000001")
+            try ctx.save()
+            let error = importError {
+                try B.importStatements(csvs: [S.csv(S.newer, [S.deposit, S.buyEur])], ecbRates: [], into: account, in: ctx, now: now)
+            }
+            XCTAssertEqual(error, .changedRows(["t212:v1:EOF0000000001"]))
+            XCTAssertFalse(try events(ctx).contains { $0.source == "statement" })
+        }
+    }
+
+    // A leg's cash isn't compared: the API saves none, and the import none either, whatever Total prints.
+    func test_splitLegsWhoseIDsNameTheAPIsLegs_areThem() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .splitClose, "2030-02-01 06:00:05", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "2.5",
+                 amount: "0", importKey: "t212:v1:fill:0000000003")
+        apiEvent(ctx, account, .splitOpen, "2030-02-01 06:00:05", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "25",
+                 amount: "0", importKey: "t212:v1:fill:0000000004")
+        try ctx.save()
+        let s = try B.importStatements(csvs: [S.csv(S.newer, [S.deposit, S.buyEur, S.splitClose, S.splitOpen])], ecbRates: [],
+                                       into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .splitClose)?.saved, 1)
+        XCTAssertEqual(count(s, .splitOpen)?.saved, 1)
+        XCTAssertEqual(s.units.first { $0.key == "ZZA" }?.after, 25)
+    }
+
+    // An API fill saved without its account (synced before it, say) is found by its id.
+    func test_anAPIFillFoundByItsIdOutsideTheAccount_isTheRowItsIDNames() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        let key = "t212:v1:fill:0000000001"
+        ctx.insert(BrokerEvent(
+            id: B.recordId(accountId: account.id, importKey: key), kind: "buy",
+            occurredAt: Trading212CSV.parseTime("2030-01-03 14:30:16")!, instrumentKey: "ZZA", ticker: "ZZA_US_EQ",
+            isin: S.isinA, units: d("2.5"), amount: -100, currency: "EUR", amountEur: -100, source: "api", importKey: key))
+        try ctx.save()
+        let s = try B.importStatements(csvs: [S.csv(S.newer, [S.buyEur])], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .buy)?.saved, 1)
+        XCTAssertFalse(try events(ctx).contains { $0.source == "statement" })
+    }
+
     private func deposit(_ id: String, _ time: String, total: String = "100.00") -> S.Row {
         var row = S.deposit
         row["ID"] = id

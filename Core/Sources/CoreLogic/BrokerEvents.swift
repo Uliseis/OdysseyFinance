@@ -175,7 +175,8 @@ extension CoreLogic {
             case unreadable(file: Int, Trading212CSV.ParseError)
             // Import keys the files report with different content.
             case conflictingRows([String])
-            // Import keys whose content differs from the event saved under that key.
+            // Import keys whose content differs from the event saved under that key, or from the API fill the
+            // row's ID names (D25).
             case changedRows([String])
             // "<new key> is <other key>": a row without an ID sharing its kind, second and currency with
             // one saved or only in another statement under a different key (a later export rewrote its
@@ -192,10 +193,10 @@ extension CoreLogic {
 
         // All or nothing: one error and nothing is written. The files are joined by import key,
         // so overlapping statements and a statement imported again add only rows not saved yet.
-        // A saved row is never changed, and a row the API sync saved first is matched by its
-        // fingerprint (D23). Every new row that touches a wallet other than the euro one needs that
-        // day's rate in `ecbRates`, and its EUR amount is the amount at that rate in cents, rounded
-        // half up.
+        // A saved row is never changed, and a row the API sync saved first is matched by the fill
+        // its ID names (D25) or else by its fingerprint (D23). Every new row that touches a wallet
+        // other than the euro one needs that day's rate in `ecbRates`, and its EUR amount is the
+        // amount at that rate in cents, rounded half up.
         @MainActor @discardableResult
         public static func importStatements(
             csvs: [String], ecbRates: [DayRate], into account: Account, in ctx: ModelContext, now: Date = .now
@@ -238,16 +239,30 @@ extension CoreLogic {
             for event in try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { ids.contains($0.id) })) {
                 if let key = keyById[event.id], existing[key] == nil { existing[key] = event }
             }
-            // An event the API saved under the same key (a cash movement whose reference is the row's ID)
-            // reports its instrument its own way, so only its kind, cash and units are compared.
+            // A new row whose ID is "EOF" and a fill's id is the event the API sync saved for that fill (D25),
+            // whatever time either gives (a limit order's row is timed when it was placed), looked up by key and id.
+            let fillKeys = Dictionary(order.compactMap { key -> (String, String)? in
+                guard existing[key] == nil, let id = incoming[key]!.id, id.hasPrefix("EOF") else { return nil }
+                return (key, "t212:v1:fill:\(id.dropFirst(3))")
+            }) { first, _ in first }
+            let fillIds = Set(fillKeys.values.map { recordId(accountId: accountId, importKey: $0) })
+            let fillsById = Dictionary(try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { fillIds.contains($0.id) }))
+                .map { ($0.id, $0) }) { first, _ in first }
+            let apiFills = fillKeys.compactMapValues { fillKey in
+                (existing[fillKey] ?? fillsById[recordId(accountId: accountId, importKey: fillKey)]).flatMap { $0.source == apiSource ? $0 : nil }
+            }
+            // An event the API saved under the same key (a cash movement whose reference is the row's ID) or for
+            // the fill the row's ID names reports its instrument its own way, so only its kind, units and cash are
+            // compared.
             let changed = order.filter { key in
-                guard let event = existing[key], let row = incoming[key] else { return false }
+                let row = incoming[key]!
+                guard let event = existing[key] ?? apiFills[key] else { return false }
                 return event.source == apiSource
-                    ? (event.kind, event.amount, event.units) != (row.kind.rawValue, row.amount, row.units)
+                    ? !same(event, kind: row.kind, units: row.units, amount: row.amount)
                     : Content(event) != Content(row)
             }
             guard changed.isEmpty else { throw ImportError.changedRows(changed) }
-            let fresh = order.filter { existing[$0] == nil }.map { incoming[$0]! }
+            let fresh = order.filter { existing[$0] == nil && apiFills[$0] == nil }.map { incoming[$0]! }
 
             // A key without an ID holds the ticker and amount, which a later export can rewrite. A new
             // such row is the same row, refused and never saved twice, when it shares its kind, second
@@ -279,8 +294,10 @@ extension CoreLogic {
             // A row the API sync saved first is that event (D23): each event matched once, by fingerprint.
             // The API reports euros only.
             let instruments = Instruments(saved: saved, incoming: order.map { incoming[$0]! })
-            // An API event saved under a row's own key (its reference is the row's ID) is that row.
+            // An API event saved under a row's own key (its reference is the row's ID), or for the fill the row's
+            // ID names, is that row; every such match comes before any fingerprint.
             let claimedByKey = Set(order.compactMap { existing[$0] }.filter { $0.source == apiSource }.map(\.id))
+                .union(apiFills.values.map(\.id))
             var unclaimedAPI = saved.filter { $0.source == apiSource && !claimedByKey.contains($0.id) }
                 .compactMap { e in Fingerprint(e).map { (print: $0, event: e) } }
             let toInsert = fresh.filter { row in
@@ -427,6 +444,12 @@ extension CoreLogic {
                 self.init(kind: kind, instrumentKey: e.instrumentKey, units: e.units, amount: e.amount, currency: e.currency,
                           amountEur: e.amountEur, at: e.occurredAt)
             }
+        }
+
+        // The same event whoever reported it, once a key or a statement's ID pairs them: its kind and units, and its
+        // cash unless it's a split leg, which moves none (the import saves one with none, whatever Total prints).
+        static func same(_ e: BrokerEvent, kind: BrokerEventKind, units: Decimal?, amount: Decimal) -> Bool {
+            e.kind == kind.rawValue && e.units == units && (kind == .splitClose || kind == .splitOpen || e.amount == amount)
         }
 
         // MARK: - Helpers
