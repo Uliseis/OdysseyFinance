@@ -81,6 +81,11 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertEqual(orders.oldestItemDaysAgo, 44)
         XCTAssertEqual(orders.reachesFirstStatementRow, true)
         XCTAssertEqual(report.splitsReproduced, true)
+        XCTAssertEqual(orders.newestFirst, true)
+        XCTAssertEqual(orders.pageSpans.map(\.items), [4, 4])
+        XCTAssertTrue(orders.pageSpans.allSatisfy { $0.newestSecondsAgo! <= $0.oldestSecondsAgo! })
+        XCTAssertLessThanOrEqual(orders.pageSpans[0].oldestSecondsAgo!, orders.pageSpans[1].newestSecondsAgo!)
+        XCTAssertEqual(orders.pageSpans[0].newestSecondsAgo, 3 * 86_400 + 21 * 3600, "11 February 15:00")
 
         XCTAssertEqual(report.dividends.unmatched, ["dividend": 2])
         XCTAssertEqual(report.dividends.nearMisses, ["dividend": 1])
@@ -97,7 +102,24 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertTrue(try ctx.fetch(FetchDescriptor<BrokerEvent>()).allSatisfy { $0.source == "statement" })
 
         let json = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
-        XCTAssertFalse(json.contains("ZZA") || json.contains("8000000") || json.contains("100"), "counts and booleans only")
+        XCTAssertFalse(json.contains("ZZA") || json.contains("8000000"), "counts, ages and booleans only")
+    }
+
+    // The stop rule needs pages newest first; an empty page (orders that never filled) is still a page.
+    func test_pagesOutOfOrder_areReported_andAnEmptyPageIsWalkedPast() async throws {
+        let (ctx, account) = try setUp()
+        let fake = FakeTrading212(orders: [
+            "": F.page([F.fill("8000000002", "2030-01-04T10:00:00Z", units: "1", net: "-40.00")], next: "/p2"),
+            "/p2": F.page([Trading212Fill](), next: "/p3"),
+            "/p3": F.page([F.fill("8000000003", "2030-01-05T10:00:00Z", units: "1", net: "-41.00")]),
+        ])
+        let report = try await Sync.verify(account: account, source: fake, in: ctx, now: now) { _ in }
+
+        XCTAssertEqual(report.orders.pages, 3)
+        XCTAssertEqual(report.orders.newestFirst, false)
+        XCTAssertEqual(report.orders.pageSpans.map(\.items), [1, 0, 1])
+        XCTAssertNil(report.orders.pageSpans[1].newestSecondsAgo)
+        XCTAssertNil(report.dividends.newestFirst, "nothing to order")
     }
 
     func test_aRateLimitWaitsAMinuteAndTriesAgain_andAMissingScopeIsTheProblem() async throws {

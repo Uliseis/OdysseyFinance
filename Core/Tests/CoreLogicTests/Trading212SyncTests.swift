@@ -296,6 +296,21 @@ final class Trading212SyncTests: XCTestCase {
         XCTAssertEqual(ordersAsked, ["orders "])
     }
 
+    // Unfilled orders aren't fills, so a page can read empty and still point to more.
+    func test_anEmptyPageWithANextPath_doesntEndTheReading() async throws {
+        let fake = FakeTrading212(orders: [
+            "": F.page([Trading212Fill](), next: "/p2"),
+            "/p2": F.page([F.fill("8000000002", "2030-01-25T15:00:00Z", units: "1", net: "-50")]),
+        ])
+        let (ctx, account) = try setUp(fake)
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertEqual(outcome.endpoint(.orders)?.inserted, 1)
+        let ordersAsked = await fake.asked.filter { $0.hasPrefix("orders") }
+        XCTAssertEqual(ordersAsked, ["orders ", "orders /p2"])
+    }
+
     func test_aRunCutShortByARateLimit_resumesFromWhereItStopped() async throws {
         let fake = FakeTrading212(orders: [
             "": F.page([F.fill("8000000003", "2030-01-28T15:00:00Z", units: "1", net: "-50")], next: "/p2"),
