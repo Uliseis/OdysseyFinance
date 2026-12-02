@@ -113,10 +113,11 @@ final class Trading212SyncTests: XCTestCase {
         let ledger = try CoreLogic.Stocks.ledger(try CoreLogic.BrokerEvents.events(for: account, in: ctx))
         XCTAssertEqual(ledger.position("ZZA")?.units, F.d("3.7500000001"))
 
-        // Again: everything is saved by key now.
+        // Again: the new items are saved by key now, and 3 January is beyond the week before 25 January.
         let again = await run(fake, account, ctx, cache: &cache)
         XCTAssertEqual(again.inserted, 0)
-        XCTAssertEqual(again.endpoint(.orders)?.alreadySaved, 2)
+        XCTAssertEqual(again.endpoint(.orders)?.alreadySaved, 1)
+        XCTAssertNil(again.endpoint(.orders)?.refused)
         XCTAssertEqual(try apiEvents(ctx).count, 4)
     }
 
@@ -245,6 +246,23 @@ final class Trading212SyncTests: XCTestCase {
         _ = await run(second, account, ctx, cache: &cache)
         let secondAsked = await second.asked.filter { $0.hasPrefix("orders") }
         XCTAssertEqual(secondAsked, ["orders ", "orders /q2"], "2 February is more than a week before 10 February")
+    }
+
+    // The last page reaches past the window; what lies beyond it is the statements' and isn't read.
+    func test_itemsOlderThanTheWindowOnTheLastPage_areLeftAlone() async throws {
+        let fake = FakeTrading212(orders: ["": F.page([
+            F.fill("8000000002", "2030-01-25T15:00:00Z", units: "1", net: "-50"),
+            F.fill("7000000001", "2029-11-01T10:00:00Z", type: "SPIN_OFF", units: "1", net: "0"),
+            F.fill("7000000000", "2029-10-01T10:00:00Z", units: "3", net: "-30"),
+        ], next: "/p2")])
+        let (ctx, account) = try setUp(fake)
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertNil(outcome.endpoint(.orders)?.refused)
+        XCTAssertEqual(outcome.endpoint(.orders)?.inserted, 1)
+        let ordersAsked = await fake.asked.filter { $0.hasPrefix("orders") }
+        XCTAssertEqual(ordersAsked, ["orders "])
     }
 
     func test_aRunCutShortByARateLimit_resumesFromWhereItStopped() async throws {
