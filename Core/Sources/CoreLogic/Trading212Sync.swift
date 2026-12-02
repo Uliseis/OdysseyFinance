@@ -1,0 +1,421 @@
+import Foundation
+import SwiftData
+import CoreModel
+import CoreIntegrations
+
+extension CoreLogic {
+    // A Trading 212 account's history from the API, once its statements are imported (D23). Each
+    // endpoint (orders, dividends, cash movements) is read newest first, back to a week before the
+    // newest event saved of its kinds. An item after the statements' last event is saved under its
+    // API key; one at or before it must already be saved, by key or by fingerprint against a
+    // statement row, or nothing from that endpoint is saved and the kinds are named, so nothing is
+    // ever counted twice. Each endpoint saves at once at the end; one cut short keeps what it fetched
+    // in the cache and goes on from there next time.
+    public enum Trading212Sync {
+        public struct EndpointOutcome: Equatable, Sendable {
+            public let endpoint: Trading212Endpoint
+            public var inserted = 0
+            // Matched to a saved event, by key or fingerprint.
+            public var alreadySaved = 0
+            // Transfers saved as deposits or withdrawals; the account is the only one at Trading 212,
+            // but one is worth checking.
+            public var transfers = 0
+            // Nothing from the endpoint was saved, and why.
+            public var refused: String?
+            public var missingScope: String?
+            // Stopped before the end, and why; what was fetched waits in the cache for the next run.
+            public var unfinished: String?
+
+            public init(endpoint: Trading212Endpoint) { self.endpoint = endpoint }
+        }
+
+        public struct Outcome: Equatable, Sendable {
+            public var endpoints: [EndpointOutcome] = []
+
+            public var inserted: Int { endpoints.reduce(0) { $0 + $1.inserted } }
+            public var missingScopes: [String] { endpoints.compactMap(\.missingScope) }
+
+            public func endpoint(_ endpoint: Trading212Endpoint) -> EndpointOutcome? {
+                endpoints.first { $0.endpoint == endpoint }
+            }
+        }
+
+        // Pages one run reads per endpoint at most, inside Trading 212's 20 requests a minute.
+        static let pagesPerRun = 15
+        // How far before the newest saved event of its kinds an endpoint reads back.
+        static let overlapDays = 7
+        static let historyEndpoints: [Trading212Endpoint] = [.orders, .dividends, .transactions]
+
+        // Only once the account's statements are imported: the API never starts a history of its own.
+        @MainActor
+        public static func follows(_ account: Account, in ctx: ModelContext) throws -> Bool {
+            let accountId = account.id, statement = BrokerEvents.statementSource
+            return try ctx.fetchCount(FetchDescriptor<BrokerEvent>(
+                predicate: #Predicate { $0.account?.id == accountId && $0.source == statement })) > 0
+        }
+
+        @MainActor
+        public static func run(
+            account: Account, source: any Trading212Source, cache: inout Trading212Cache,
+            store: any Trading212CacheStore, in ctx: ModelContext, now: Date = .now
+        ) async -> Outcome {
+            var outcome = Outcome()
+            outcome.endpoints.append(await sync(
+                .orders, resume: \.orders, fetch: { try await source.orders(nextPagePath: $0) }, date: \.filledAt, map: map,
+                account: account, cache: &cache, store: store, in: ctx, now: now))
+            outcome.endpoints.append(await sync(
+                .dividends, resume: \.dividends, fetch: { try await source.dividends(nextPagePath: $0) }, date: \.paidOn,
+                map: map, account: account, cache: &cache, store: store, in: ctx, now: now))
+            outcome.endpoints.append(await sync(
+                .transactions, resume: \.transactions, fetch: { try await source.transactions(nextPagePath: $0) },
+                date: \.dateTime, map: map, account: account, cache: &cache, store: store, in: ctx, now: now))
+            return outcome
+        }
+
+        @MainActor
+        private static func sync<Item: Codable & Equatable & Sendable>(
+            _ endpoint: Trading212Endpoint, resume: WritableKeyPath<Trading212Cache, Trading212Cache.Resume<Item>?>,
+            fetch: (String?) async throws -> Trading212Page<Item>, date: (Item) -> Date, map: (Item) -> Mapped,
+            account: Account, cache: inout Trading212Cache, store: any Trading212CacheStore, in ctx: ModelContext, now: Date
+        ) async -> EndpointOutcome {
+            var outcome = EndpointOutcome(endpoint: endpoint)
+            let accountId = account.id
+            let saved: Saved
+            do {
+                saved = Saved(try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { $0.account?.id == accountId })))
+            } catch {
+                outcome.unfinished = "the saved events couldn't be read (\(error))"
+                return outcome
+            }
+            guard let statementEnd = saved.statementEnd else { return outcome }
+            let newest = saved.events.filter { BrokerEventKind(rawValue: $0.kind).map(endpoint.kinds.contains) ?? false }
+                .map(\.occurredAt).max() ?? statementEnd
+            let stopBefore = newest.addingTimeInterval(-Double(overlapDays) * 86_400)
+
+            // Pages are read on from where a run cut short left off; the first page has no path.
+            var items = cache[keyPath: resume]?.items ?? []
+            var path = cache[keyPath: resume]?.nextPagePath
+            let resumed = path != nil
+            func keep() {
+                cache[keyPath: resume] = path.map { Trading212Cache.Resume(items: items, nextPagePath: $0) }
+            }
+            var pages = 0
+            while true {
+                guard !Task.isCancelled else {
+                    outcome.unfinished = "cut off"
+                    keep()
+                    return outcome
+                }
+                guard pages < pagesPerRun else {
+                    outcome.unfinished = "more history than one refresh reads"
+                    keep()
+                    return outcome
+                }
+                let page: Trading212Page<Item>
+                do {
+                    page = try await fetch(path)
+                } catch let error as Trading212Error where error.status == 429 {
+                    outcome.unfinished = "Trading 212 rate limited it"
+                    keep()
+                    return outcome
+                } catch let error as Trading212Error where error.missingScope != nil {
+                    outcome.missingScope = error.missingScope
+                    cache[keyPath: resume] = nil
+                    return outcome
+                } catch let error as Trading212Error {
+                    outcome.unfinished = error.status == 401 ? "the API key was rejected" : "Trading 212 answered \(error.status)"
+                    // A page it no longer serves (an expired cursor, say) starts again from the top next time.
+                    if resumed, (400..<500).contains(error.status) { cache[keyPath: resume] = nil } else { keep() }
+                    return outcome
+                } catch {
+                    outcome.unfinished = error is CancellationError || (error as? URLError)?.code == .cancelled
+                        ? "cut off" : ((error as? URLError)?.localizedDescription ?? "its answer couldn't be read")
+                    keep()
+                    return outcome
+                }
+                pages += 1
+                items += page.items
+                guard let next = page.nextPagePath, next != path, let oldest = page.items.map(date).min(), oldest >= stopBefore else {
+                    break
+                }
+                path = next
+                keep()
+                try? store.save(cache)
+            }
+            // Fetched in full: whatever happens next, the next run reads from the top again.
+            cache[keyPath: resume] = nil
+
+            var refusals = Set<Refusal>()
+            var seen = Set<String>()
+            var candidates: [Candidate] = []
+            for item in items {
+                switch map(item) {
+                case .event(let c):
+                    // Pages can shift while they're read, so an item can come twice.
+                    if seen.insert(c.importKey).inserted { candidates.append(c) }
+                case .refused(let r):
+                    refusals.insert(r)
+                }
+            }
+            guard refusals.isEmpty else {
+                outcome.refused = text(refusals)
+                return outcome
+            }
+
+            let ids = Set(candidates.map { BrokerEvents.recordId(accountId: accountId, importKey: $0.importKey) })
+            let byId: [UUID: BrokerEvent]
+            do {
+                byId = Dictionary(try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { ids.contains($0.id) }))
+                    .map { ($0.id, $0) }) { first, _ in first }
+            } catch {
+                outcome.unfinished = "the saved events couldn't be read (\(error))"
+                return outcome
+            }
+            let match = saved.match(candidates, kinds: endpoint.kinds, accountId: accountId, byId: byId, overlapEnd: statementEnd)
+            outcome.alreadySaved = match.byKey + match.byFingerprint
+            guard match.unmatched.isEmpty, match.changed.isEmpty else {
+                var why: [String] = []
+                if !match.unmatched.isEmpty {
+                    why.append("\(kindList(match.unmatched)) at or before the statements' last row "
+                        + "(\(Funds.dayRange(statementEnd...statementEnd))) match no row saved from them")
+                }
+                if !match.changed.isEmpty {
+                    why.append("\(match.changed.count) saved under the same key differ from what the API reports")
+                }
+                outcome.refused = why.joined(separator: "; ")
+                return outcome
+            }
+            guard !match.fresh.isEmpty else { return outcome }
+            for (c, key) in match.fresh {
+                ctx.insert(BrokerEvent(
+                    id: BrokerEvents.recordId(accountId: accountId, importKey: c.importKey), account: account,
+                    kind: c.kind.rawValue, occurredAt: c.occurredAt, instrumentKey: key, ticker: c.apiTicker, isin: c.isin,
+                    name: c.name, units: c.units, amount: c.amount, currency: eur, amountEur: c.amount,
+                    source: BrokerEvents.apiSource, importKey: c.importKey, createdAt: now, updatedAt: now))
+            }
+            do {
+                try ctx.saveTouchingChanges(now: now)
+            } catch {
+                ctx.rollbackRefetching()
+                outcome.refused = "couldn't be saved (\(error))"
+                return outcome
+            }
+            outcome.inserted = match.fresh.count
+            outcome.transfers = match.fresh.filter(\.0.transfer).count
+            return outcome
+        }
+
+        // MARK: - Mapping
+
+        // An API item as the event it would be saved as: euros only, units positive, cash signed by kind.
+        struct Candidate {
+            let kind: BrokerEventKind
+            let occurredAt: Date
+            let apiTicker: String?
+            let isin: String?
+            let name: String?
+            let units: Decimal?
+            let amount: Decimal
+            let importKey: String
+            var transfer = false
+        }
+
+        enum Refusal: Hashable {
+            case foreignWallet(String)
+            case unknownType(String)
+            case returnOfCapital(String)
+            case noSide
+        }
+
+        enum Mapped {
+            case event(Candidate)
+            case refused(Refusal)
+        }
+
+        // A trade moves its net value; a split leg (SELL closes, BUY opens) moves no cash and is saved
+        // in euros, like a statement's. Any other corporate action isn't modelled.
+        static func map(_ f: Trading212Fill) -> Mapped {
+            let kind: BrokerEventKind
+            switch (f.type, f.side) {
+            case ("TRADE", "BUY"): kind = .buy
+            case ("TRADE", "SELL"): kind = .sell
+            case ("STOCK_SPLIT", "SELL"): kind = .splitClose
+            case ("STOCK_SPLIT", "BUY"): kind = .splitOpen
+            case ("TRADE", _), ("STOCK_SPLIT", _): return .refused(.noSide)
+            default: return .refused(.unknownType(f.type ?? "a fill without a type"))
+            }
+            let trade = kind == .buy || kind == .sell
+            if trade, f.walletCurrency != eur { return .refused(.foreignWallet(f.walletCurrency)) }
+            let amount = kind == .buy ? -abs(f.netValue) : kind == .sell ? abs(f.netValue) : 0
+            return .event(Candidate(
+                kind: kind, occurredAt: second(f.filledAt), apiTicker: f.instrument.ticker, isin: f.instrument.isin,
+                name: f.instrument.name, units: abs(f.quantity), amount: amount, importKey: "t212:v1:fill:\(f.id)"))
+        }
+
+        static func map(_ d: Trading212Dividend) -> Mapped {
+            let type = d.type ?? ""
+            if type.contains("RETURN_OF_CAPITAL") { return .refused(.returnOfCapital(type)) }
+            if let currency = d.currency, currency != eur { return .refused(.foreignWallet(currency)) }
+            let key = d.reference.map { "t212:v1:div:\($0)" }
+                ?? "t212:v1:div:\(d.instrument.ticker):\(Trading212CSV.keyTime.string(from: d.paidOn)):\(d.amount)"
+            return .event(Candidate(
+                kind: .dividend, occurredAt: second(d.paidOn), apiTicker: d.instrument.ticker, isin: d.instrument.isin,
+                name: d.instrument.name, units: d.quantity.map(abs), amount: d.amount, importKey: key))
+        }
+
+        // Signed by type. A transfer is money in or out like a deposit or withdrawal.
+        static func map(_ t: Trading212Transaction) -> Mapped {
+            guard t.currency == eur else { return .refused(.foreignWallet(t.currency)) }
+            let kind: BrokerEventKind, amount: Decimal
+            switch t.type {
+            case "DEPOSIT": (kind, amount) = (.deposit, abs(t.amount))
+            case "WITHDRAW": (kind, amount) = (.withdrawal, -abs(t.amount))
+            case "TRANSFER": (kind, amount) = (t.amount < 0 ? .withdrawal : .deposit, t.amount)
+            case "INTEREST_ON_FREE_CASH", "LENDING_INTEREST": (kind, amount) = (.interest, abs(t.amount))
+            case "FEE": (kind, amount) = (.fee, -abs(t.amount))
+            default: return .refused(.unknownType(t.type))
+            }
+            let key = t.reference.map { "t212:v1:\($0)" }
+                ?? "t212:v1:tx:\(t.type):\(Trading212CSV.keyTime.string(from: t.dateTime)):\(t.currency)\(t.amount)"
+            return .event(Candidate(
+                kind: kind, occurredAt: second(t.dateTime), apiTicker: nil, isin: nil, name: nil, units: nil, amount: amount,
+                importKey: key, transfer: t.type == "TRANSFER"))
+        }
+
+        // MARK: - Matching
+
+        // The account's saved events, for matching API items against.
+        struct Saved {
+            let events: [BrokerEvent]
+            let byKey: [String: BrokerEvent]
+            let resolver: Stocks.KeyResolver
+            // The statements' last event: anything up to it is already in them.
+            let statementEnd: Date?
+
+            init(_ events: [BrokerEvent]) {
+                self.events = events
+                byKey = Dictionary(events.map { ($0.importKey, $0) }) { first, _ in first }
+                resolver = Stocks.KeyResolver(events.compactMap { e in
+                    BrokerEventKind(rawValue: e.kind).map {
+                        Stocks.Event(kind: $0, occurredAt: e.occurredAt, instrumentKey: e.instrumentKey, ticker: e.ticker,
+                                     isin: e.isin, amount: e.amount, currency: e.currency, importKey: e.importKey)
+                    }
+                })
+                statementEnd = events.filter { $0.source == BrokerEvents.statementSource }.map(\.occurredAt).max()
+            }
+
+            func key(of c: Candidate) -> String? {
+                c.apiTicker.map { resolver.key(apiTicker: $0, isin: c.isin) }
+            }
+
+            func fingerprint(of c: Candidate) -> BrokerEvents.Fingerprint? {
+                BrokerEvents.Fingerprint(kind: c.kind, instrumentKey: key(of: c), units: c.units, amount: c.amount,
+                                         currency: eur, amountEur: c.amount, at: c.occurredAt)
+            }
+
+            // Statement events of these kinds by fingerprint, each to be matched once.
+            func statementPrints(_ kinds: Set<BrokerEventKind>) -> [BrokerEvents.Fingerprint: Int] {
+                events.filter { $0.source == BrokerEvents.statementSource }
+                    .compactMap(BrokerEvents.Fingerprint.init)
+                    .filter { kinds.contains($0.kind) }
+                    .reduce(into: [:]) { $0[$1, default: 0] += 1 }
+            }
+
+            struct Match {
+                var fresh: [(Candidate, String?)] = []
+                var byKey = 0
+                var byFingerprint = 0
+                var unmatched: [BrokerEventKind: Int] = [:]
+                var changed: [String] = []
+            }
+
+            // By key first (an event saved under the item's key or id, from an earlier run or a
+            // statement whose ID is the API's reference), then by fingerprint against statement rows
+            // for items up to `overlapEnd`; items after it are new.
+            func match(
+                _ candidates: [Candidate], kinds: Set<BrokerEventKind>, accountId: UUID, byId: [UUID: BrokerEvent],
+                overlapEnd: Date
+            ) -> Match {
+                var result = Match()
+                var unclaimed = statementPrints(kinds)
+                for c in candidates {
+                    if let existing = byKey[c.importKey] ?? byId[BrokerEvents.recordId(accountId: accountId, importKey: c.importKey)] {
+                        if existing.kind == c.kind.rawValue, existing.amount == c.amount, existing.units == c.units {
+                            result.byKey += 1
+                        } else {
+                            result.changed.append(c.importKey)
+                        }
+                    } else if c.occurredAt <= overlapEnd {
+                        if let print = fingerprint(of: c), let left = unclaimed[print], left > 0 {
+                            unclaimed[print] = left - 1
+                            result.byFingerprint += 1
+                        } else {
+                            result.unmatched[c.kind, default: 0] += 1
+                        }
+                    } else {
+                        result.fresh.append((c, key(of: c)))
+                    }
+                }
+                return result
+            }
+        }
+
+        // MARK: - Helpers
+
+        static let eur = "EUR"
+
+        static func second(_ date: Date) -> Date {
+            Date(timeIntervalSinceReferenceDate: date.timeIntervalSinceReferenceDate.rounded(.down))
+        }
+
+        static func text(_ refusals: Set<Refusal>) -> String {
+            var parts: [String] = []
+            let wallets = Set(refusals.compactMap { if case .foreignWallet(let c) = $0 { c } else { nil } }).sorted()
+            if !wallets.isEmpty {
+                parts.append("activity in a \(wallets.joined(separator: " or ")) wallet can't be followed from the API (it doesn't "
+                    + "report conversions); import a statement covering it from the Mac")
+            }
+            let types = refusals.compactMap { if case .unknownType(let t) = $0 { t } else { nil } }.sorted()
+            if !types.isEmpty { parts.append("Trading 212 reports \(types.joined(separator: ", ")), which the app doesn't model") }
+            let returns = refusals.compactMap { if case .returnOfCapital(let t) = $0 { t } else { nil } }.sorted()
+            if !returns.isEmpty { parts.append("returns of capital (\(returns.joined(separator: ", "))) aren't modelled") }
+            if refusals.contains(.noSide) { parts.append("a fill came without its side") }
+            return parts.joined(separator: "; ")
+        }
+
+        // "2 buys and 1 dividend".
+        static func kindList(_ counts: [BrokerEventKind: Int]) -> String {
+            let parts = BrokerEventKind.allCases.compactMap { kind in
+                counts[kind].map { "\($0) \(noun(kind))\($0 == 1 ? "" : "s")" }
+            }
+            return parts.count > 1 ? parts.dropLast().joined(separator: ", ") + " and " + parts.last! : parts.first ?? ""
+        }
+
+        private static func noun(_ kind: BrokerEventKind) -> String {
+            switch kind {
+            case .buy: "buy"
+            case .sell: "sale"
+            case .splitClose: "split close"
+            case .splitOpen: "split open"
+            case .dividend: "dividend"
+            case .interest: "interest payment"
+            case .fee: "fee"
+            case .deposit: "deposit"
+            case .withdrawal: "withdrawal"
+            case .conversion: "conversion"
+            }
+        }
+    }
+}
+
+extension Trading212Endpoint {
+    // The broker event kinds an endpoint reports.
+    var kinds: Set<BrokerEventKind> {
+        switch self {
+        case .orders: [.buy, .sell, .splitClose, .splitOpen]
+        case .dividends: [.dividend]
+        case .transactions: [.deposit, .withdrawal, .interest, .fee]
+        case .summary, .positions: []
+        }
+    }
+}
