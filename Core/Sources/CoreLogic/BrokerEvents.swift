@@ -335,6 +335,46 @@ extension CoreLogic {
             }
         }
 
+        // What identifies a broker event whoever reported it, a statement or the API (D23), since their
+        // keys differ: a trade by its instrument, units, cash and second; a split leg by its instrument,
+        // units and second; a dividend by its instrument and euro amount on its UTC day; a cash movement
+        // by its cash and second, never its day alone (interest can repeat the same amount day after day).
+        // A conversion has none: the API doesn't report them.
+        struct Fingerprint: Hashable {
+            let kind: BrokerEventKind
+            let key: String?
+            let units: Decimal?
+            let amount: Decimal?
+            let currency: String?
+            let second: Date?
+            let day: Date?
+
+            init?(kind: BrokerEventKind, instrumentKey: String?, units: Decimal?, amount: Decimal, currency: String,
+                  amountEur: Decimal?, at: Date) {
+                let second = Date(timeIntervalSinceReferenceDate: (at.timeIntervalSinceReferenceDate).rounded(.down))
+                self.kind = kind
+                switch kind {
+                case .buy, .sell:
+                    (key, self.units, self.amount, self.currency, self.second, day) = (instrumentKey, units, amount, currency, second, nil)
+                case .splitClose, .splitOpen:
+                    (key, self.units, self.amount, self.currency, self.second, day) = (instrumentKey, units, nil, nil, second, nil)
+                case .dividend:
+                    (key, self.units, self.amount, self.currency, self.second, day) = (instrumentKey, nil, amountEur ?? amount, nil, nil,
+                                                                                       Funds.dayStart(at))
+                case .interest, .deposit, .withdrawal, .fee:
+                    (key, self.units, self.amount, self.currency, self.second, day) = (nil, nil, amount, currency, second, nil)
+                case .conversion:
+                    return nil
+                }
+            }
+
+            init?(_ e: BrokerEvent) {
+                guard let kind = BrokerEventKind(rawValue: e.kind) else { return nil }
+                self.init(kind: kind, instrumentKey: e.instrumentKey, units: e.units, amount: e.amount, currency: e.currency,
+                          amountEur: e.amountEur, at: e.occurredAt)
+            }
+        }
+
         // MARK: - Helpers
 
         private static let eur = "EUR"
