@@ -736,8 +736,9 @@ public enum BridgeExecutor {
             return "these rows match no Trading 212 API event, yet the API saved events of their kind on the dates the "
                 + "statement covers that match no row, so saving them could count one twice: \(list(keys))"
         case .missingRates(let days):
-            return "no ECB rate published in the week up to \(list(days)): propose the import again so the server "
-                + "embeds them, with a current ECB file if one was named"
+            return "no ECB rate for \(list(days)): the ECB hasn't published on or after that day yet, or published none in "
+                + "the week up to it; propose the import again once it has, so the server embeds the rate, with a current "
+                + "ECB file if one was named"
         }
     }
 

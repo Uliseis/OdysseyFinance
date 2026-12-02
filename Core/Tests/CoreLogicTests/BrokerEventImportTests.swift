@@ -748,7 +748,8 @@ final class BrokerEventImportTests: XCTestCase {
         func day(_ s: String) -> Date { FX.isoDayToDate(s)! }
         let published = [EcbRate(date: day("2030-01-03"), currency: "USD", rate: d("1.10")),
                          EcbRate(date: day("2030-01-02"), currency: "USD", rate: d("1.09")),
-                         EcbRate(date: day("2030-01-03"), currency: "GBP", rate: d("0.85"))]
+                         EcbRate(date: day("2030-01-03"), currency: "GBP", rate: d("0.85")),
+                         EcbRate(date: day("2030-01-14"), currency: "GBP", rate: d("0.86"))]
         let needs = [B.CurrencyDay(day: "2030-01-01", currency: "USD"), B.CurrencyDay(day: "2030-01-02", currency: "USD"),
                      B.CurrencyDay(day: "2030-01-05", currency: "USD"), B.CurrencyDay(day: "2030-01-05", currency: "JPY"),
                      B.CurrencyDay(day: "2030-01-10", currency: "USD"), B.CurrencyDay(day: "2030-01-11", currency: "USD")]
@@ -758,5 +759,30 @@ final class BrokerEventImportTests: XCTestCase {
             .init(day: "2030-01-05", currency: "USD", rate: d("1.10"), published: "2030-01-03"),
             .init(day: "2030-01-10", currency: "USD", rate: d("1.10"), published: "2030-01-03"),
         ])
+    }
+
+    // Until the file holds a publication on or after a day, in any currency, a later one could still be that day's
+    // rate: the day is left out, as the phone's sync waits for it (D26).
+    func test_aDayAfterTheFilesNewestPublication_hasNoRateYet() {
+        func day(_ s: String) -> Date { FX.isoDayToDate(s)! }
+        let published = [EcbRate(date: day("2030-01-03"), currency: "USD", rate: d("1.10")),
+                         EcbRate(date: day("2030-01-04"), currency: "GBP", rate: d("0.85"))]
+        let needs = ["2030-01-03", "2030-01-04", "2030-01-05"].map { B.CurrencyDay(day: $0, currency: "USD") }
+        XCTAssertEqual(B.dayRates(for: needs, from: published).map(\.day), ["2030-01-03", "2030-01-04"],
+                       "the 4th's publication settles that the 3rd's USD rate is its own; nothing yet settles the 5th")
+    }
+
+    // A statement imported before the ECB publishes the day of its last row waits for it: refused for that day.
+    func test_aStatementRowOfADayTheFileHasntPublishedOnOrAfter_refusesTheImport() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        let csv = S.csv(S.newer, [S.deposit, S.toUsd, S.buyUsd, S.interestUsd])
+        let published = [EcbRate(date: FX.isoDayToDate("2030-01-04")!, currency: "USD", rate: d("1.08"))]
+        let error = importError {
+            try B.importStatements(csvs: [csv], ecbRates: B.dayRates(for: try B.ratesNeeded(csvs: [csv]), from: published),
+                                   into: account, in: ctx, now: now)
+        }
+        XCTAssertEqual(error, .missingRates(["2030-01-05 USD"]), "the Saturday's rate is Friday's only once Monday's is out")
+        XCTAssertTrue(try events(ctx).isEmpty)
     }
 }

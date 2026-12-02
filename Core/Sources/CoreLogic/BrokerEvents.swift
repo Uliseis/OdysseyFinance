@@ -391,12 +391,16 @@ extension CoreLogic {
         }
 
         // Each day takes the last rate published on or before it (none on weekends and ECB
-        // holidays). A day with no rate published in the week up to it is left out, so the
-        // import refuses it rather than value it at an old rate.
-        public static func dayRates(for needs: [CurrencyDay], from published: [EcbRate]) -> [DayRate] {
+        // holidays), once the rates hold a publication on or after it in any currency
+        // (`publishedThrough`, else their newest day), so no later file can give it another (D26).
+        // A day not published on or after yet, or with no rate published in the week up to it, is
+        // left out, so the import refuses it rather than value it at a rate that isn't, or may not
+        // be, its own.
+        public static func dayRates(for needs: [CurrencyDay], from published: [EcbRate], publishedThrough: Date? = nil) -> [DayRate] {
+            guard let newest = publishedThrough ?? published.map(\.date).max() else { return [] }
             let byCurrency = Dictionary(grouping: published, by: \.currency).mapValues { $0.sorted { $0.date < $1.date } }
             return needs.compactMap { need in
-                guard let day = FX.isoDayToDate(need.day),
+                guard let day = FX.isoDayToDate(need.day), day <= newest,
                       let rate = byCurrency[need.currency]?.last(where: { $0.date <= day }) else { return nil }
                 let found = DayRate(day: need.day, currency: need.currency, rate: rate.rate, published: rateDay.string(from: rate.date))
                 return found.isCurrent ? found : nil
