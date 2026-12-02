@@ -64,18 +64,22 @@ public enum BackgroundSync {
     // A background launch may never show the scene whose task starts sync, and saves made
     // before the engine starts are never queued for CloudKit. Each handler starts it first
     // (the App only registers these when CloudKit is available, so start can't trap).
+    // Once iOS ends a task it wants setTaskCompleted at once or it kills the app, so the steps
+    // that don't stop on cancellation are skipped: the automations and the bridge snapshot run
+    // after the next sync, and the engine keeps the pending changes for its next send.
     private static func handle(task: BGTask, engine: CloudKitSyncEngine) {
         let box = TaskBox(task: task)
         let cutOff = CoreLogic.CutOff()
         let work = CoreLogic.CutOff.$reason.withValue(cutOff) { Task { @MainActor in
+            // First, so a run iOS kills or ends still has the next one booked.
+            await schedule()
             try? engine.start()
             await syncEnableBanking(engine.modelContainer)
             // Before the push below, so it carries the valuations too.
             await refreshInvestments(engine.modelContainer)
-            await afterSync?(engine.modelContainer)
-            await engine.fetchOnLaunch()
-            await engine.sendPendingChanges()
-            await schedule()
+            if !Task.isCancelled { await afterSync?(engine.modelContainer) }
+            if !Task.isCancelled { await engine.fetchOnLaunch() }
+            if !Task.isCancelled { await engine.sendPendingChanges() }
             box.task.setTaskCompleted(success: !Task.isCancelled)
         } }
         task.expirationHandler = {
@@ -91,7 +95,7 @@ public enum BackgroundSync {
             await scheduleInvestments()
             try? engine.start()
             await refreshInvestments(engine.modelContainer)
-            await engine.sendPendingChanges()
+            if !Task.isCancelled { await engine.sendPendingChanges() }
             box.task.setTaskCompleted(success: !Task.isCancelled)
         }
         task.expirationHandler = { work.cancel() }
