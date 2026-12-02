@@ -49,7 +49,8 @@ final class Trading212SyncTests: XCTestCase {
 
     private func run(_ fake: FakeTrading212, _ account: Account, _ ctx: ModelContext,
                      cache: inout CoreLogic.Trading212Cache, store: MemoryTrading212Cache = MemoryTrading212Cache()) async -> Sync.Outcome {
-        await Sync.run(account: account, source: fake, cache: &cache, store: store, in: ctx, now: now)
+        // Euros only here: offline, an item in another wallet would wait (Trading212ForeignWalletTests).
+        await Sync.run(account: account, source: fake, ecb: FakeECB(), cache: &cache, store: store, in: ctx, now: now)
     }
 
     private func apiEvents(_ ctx: ModelContext) throws -> [BrokerEvent] {
@@ -379,23 +380,7 @@ final class Trading212SyncTests: XCTestCase {
         XCTAssertEqual(past?.inserted, 1)
     }
 
-    func test_aUSDWalletItem_isRefusedWithTheImportAStatementMessage() async throws {
-        let fake = FakeTrading212(
-            orders: ["": F.page([F.fill("8000000002", "2030-01-25T15:00:00Z", units: "1", net: "-50", wallet: "USD")])],
-            transactions: ["": F.page([F.transaction("tx-9", "2030-01-26T09:00:00Z", type: "INTEREST_ON_FREE_CASH",
-                                                     amount: "0.01", currency: "USD")])])
-        let (ctx, account) = try setUp(fake)
-        var cache = CoreLogic.Trading212Cache()
-        let outcome = await run(fake, account, ctx, cache: &cache)
-
-        let message = "activity in a USD wallet can't be followed from the API (it doesn't report conversions); "
-            + "import a statement covering it from the Mac"
-        XCTAssertEqual(outcome.endpoint(.orders)?.refused, message)
-        XCTAssertEqual(outcome.endpoint(.transactions)?.refused, message)
-        XCTAssertTrue(try apiEvents(ctx).isEmpty)
-    }
-
-    // Only what would have to be saved needs euros: a USD row the statements already hold still matches.
+    // A USD row the statements already hold matches without a rate.
     func test_aUSDWalletItemUpToTheStatementsEnd_matchesItsStatementRow() async throws {
         let fake = FakeTrading212(transactions: ["": F.page([
             F.transaction("tx-2", "2030-01-26T09:00:00Z", type: "DEPOSIT", amount: "200.00"),

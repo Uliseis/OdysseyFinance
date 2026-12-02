@@ -62,7 +62,7 @@ struct Trading212SettingsView: View {
                 Section {
                     Toggle("Follow Trading 212 History", isOn: $followHistory)
                 } footer: {
-                    Text("Saves orders, dividends and cash movements from the API after the imported statements. Turn it on once the history check has passed.")
+                    Text("Saves orders, dividends and cash movements from the API after the imported statements. Activity in another currency is saved in euros at the ECB’s rate of its day, fetched from the ECB once that rate is out. Turn it on once the history check has passed.")
                 }
             }
 

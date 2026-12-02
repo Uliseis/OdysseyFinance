@@ -4,12 +4,13 @@ import CoreModel
 import CoreIntegrations
 
 extension CoreLogic {
-    // A Trading 212 account's history from the API, once its statements are imported (D23, D25). Each
+    // A Trading 212 account's history from the API, once its statements are imported (D23, D25, D26). Each
     // endpoint (orders, dividends, cash movements) is read newest first, back to a week before the
     // newest event saved of its kinds. An item is first matched to a saved event: by key, as the
     // statement row whose ID names it, or by fingerprint against a statement row. One that matches
     // nothing is saved under its API key after the statements' last event; at or before it, nothing
-    // from that endpoint is saved and the kinds are named, so nothing is ever counted twice. Each
+    // from that endpoint is saved and the kinds are named, so nothing is ever counted twice. An item in
+    // another wallet is saved at the ECB rate of its day, once no later publication can change it. Each
     // endpoint saves at once at the end; one cut short keeps what it fetched in the cache and goes on
     // from there next time.
     public enum Trading212Sync {
@@ -26,6 +27,9 @@ extension CoreLogic {
             public var missingScope: String?
             // Stopped before the end, and why; what was fetched waits in the cache for the next run.
             public var unfinished: String?
+            // New items not saved yet, from the first whose ECB rate isn't known yet on, and what it waits for.
+            public var waiting = 0
+            public var waitingFor: String?
 
             public init(endpoint: Trading212Endpoint) { self.endpoint = endpoint }
         }
@@ -67,27 +71,28 @@ extension CoreLogic {
 
         @MainActor
         public static func run(
-            account: Account, source: any Trading212Source, cache: inout Trading212Cache,
+            account: Account, source: any Trading212Source, ecb: any ECBRateSource, cache: inout Trading212Cache,
             store: any Trading212CacheStore, in ctx: ModelContext, now: Date = .now
         ) async -> Outcome {
             var outcome = Outcome()
             outcome.endpoints.append(await sync(
-                .orders, resume: \.orders, fetch: { try await source.orders(nextPagePath: $0) }, date: \.filledAt, map: map,
-                account: account, cache: &cache, store: store, in: ctx, now: now))
+                .orders, resume: \.orders, fetch: { try await source.orders(nextPagePath: $0) }, date: \.filledAt,
+                map: { $0.map(map) }, account: account, ecb: ecb, cache: &cache, store: store, in: ctx, now: now))
             outcome.endpoints.append(await sync(
                 .dividends, resume: \.dividends, fetch: { try await source.dividends(nextPagePath: $0) }, date: \.paidOn,
-                map: map, account: account, cache: &cache, store: store, in: ctx, now: now))
+                map: { $0.map(map) }, account: account, ecb: ecb, cache: &cache, store: store, in: ctx, now: now))
             outcome.endpoints.append(await sync(
                 .transactions, resume: \.transactions, fetch: { try await source.transactions(nextPagePath: $0) },
-                date: \.dateTime, map: map, account: account, cache: &cache, store: store, in: ctx, now: now))
+                date: \.dateTime, map: map, account: account, ecb: ecb, cache: &cache, store: store, in: ctx, now: now))
             return outcome
         }
 
         @MainActor
         private static func sync<Item: Codable & Equatable & Sendable>(
             _ endpoint: Trading212Endpoint, resume: WritableKeyPath<Trading212Cache, Trading212Cache.Resume<Item>?>,
-            fetch: (String?) async throws -> Trading212Page<Item>, date: (Item) -> Date, map: (Item) -> Mapped,
-            account: Account, cache: inout Trading212Cache, store: any Trading212CacheStore, in ctx: ModelContext, now: Date
+            fetch: (String?) async throws -> Trading212Page<Item>, date: (Item) -> Date, map: ([Item]) -> [Mapped],
+            account: Account, ecb: any ECBRateSource, cache: inout Trading212Cache, store: any Trading212CacheStore,
+            in ctx: ModelContext, now: Date
         ) async -> EndpointOutcome {
             var outcome = EndpointOutcome(endpoint: endpoint)
             let accountId = account.id
@@ -171,12 +176,33 @@ extension CoreLogic {
             }
             let fresh = decision.match.fresh
             guard !fresh.isEmpty else { return outcome }
-            for (c, key) in fresh {
+            // Saving needs euros: an item in another wallet takes the ECB rate of its day (D26).
+            let needs = Set(fresh.compactMap { c, _ in
+                BrokerEvents.rateNeeded(currency: c.currency, counterCurrency: c.counterCurrency, at: c.occurredAt)
+            })
+            var fetchProblem: String?
+            if !needs.isEmpty {
+                let got = await ECBRates.ensure(needs, kept: cache.ecbRates, source: ecb, now: now)
+                cache.ecbRates = got.rates
+                fetchProblem = got.problem
+            }
+            let valuation = value(fresh, rates: cache.ecbRates, fetchProblem: fetchProblem)
+            if let refused = valuation.refused {
+                outcome.refused = refused
+                return outcome
+            }
+            outcome.waiting = valuation.waiting
+            outcome.waitingFor = valuation.waitingFor
+            guard !valuation.save.isEmpty else { return outcome }
+            for v in valuation.save {
+                let c = v.candidate
                 ctx.insert(BrokerEvent(
                     id: BrokerEvents.recordId(accountId: accountId, importKey: c.importKey), account: account,
-                    kind: c.kind.rawValue, occurredAt: c.occurredAt, instrumentKey: key, ticker: c.apiTicker, isin: c.isin,
-                    name: c.name, units: c.units, amount: c.amount, currency: eur, amountEur: c.amount,
-                    source: BrokerEvents.apiSource, importKey: c.importKey, createdAt: now, updatedAt: now))
+                    kind: c.kind.rawValue, occurredAt: c.occurredAt, instrumentKey: v.instrumentKey, ticker: c.apiTicker,
+                    isin: c.isin, name: c.name, units: c.units, amount: c.amount, currency: c.currency, amountEur: v.amountEur,
+                    fxRateUsed: v.rate, counterAmount: c.counterAmount, counterCurrency: c.counterCurrency, fee: c.fee,
+                    feeCurrency: c.feeCurrency, source: BrokerEvents.apiSource, importKey: c.importKey, createdAt: now,
+                    updatedAt: now))
             }
             do {
                 try ctx.saveTouchingChanges(now: now)
@@ -185,8 +211,8 @@ extension CoreLogic {
                 outcome.refused = "couldn't be saved (\(error))"
                 return outcome
             }
-            outcome.inserted = fresh.count
-            outcome.transfers = fresh.filter(\.0.transfer).count
+            outcome.inserted = valuation.save.count
+            outcome.transfers = valuation.save.filter(\.candidate.transfer).count
             return outcome
         }
 
@@ -203,7 +229,7 @@ extension CoreLogic {
         // nil without statement events: the account isn't followed.
         @MainActor
         static func decide<Item>(
-            _ endpoint: Trading212Endpoint, _ items: [Item], date: (Item) -> Date, map: (Item) -> Mapped, saved: Saved,
+            _ endpoint: Trading212Endpoint, _ items: [Item], date: (Item) -> Date, map: ([Item]) -> [Mapped], saved: Saved,
             accountId: UUID, in ctx: ModelContext
         ) throws -> Decision? {
             guard let statementEnd = saved.statementEnd, let stopBefore = saved.stopBefore(endpoint) else { return nil }
@@ -212,9 +238,10 @@ extension CoreLogic {
             var seen = Set<String>()
             var candidates: [Candidate] = []
             // The last page reaches past the window: what lies beyond it is already saved.
-            for item in items where date(item) >= stopBefore {
-                decision.items += 1
-                switch map(item) {
+            let window = items.filter { date($0) >= stopBefore }
+            decision.items = window.count
+            for mapped in map(window) {
+                switch mapped {
                 case .event(let c):
                     // Pages can shift while they're read, so an item can come twice.
                     if seen.insert(c.importKey).inserted { candidates.append(c) }
@@ -232,28 +259,83 @@ extension CoreLogic {
                 .map { ($0.id, $0) }) { first, _ in first }
             let match = saved.match(candidates, kinds: endpoint.kinds, accountId: accountId, byId: byId)
             decision.match = match
-            guard match.unmatched.isEmpty, match.changed.isEmpty else {
-                var why: [String] = []
-                if !match.unmatched.isEmpty {
-                    why.append("\(kindList(match.unmatchedKinds)) at or before the statements' last row "
-                        + "(\(Funds.dayRange(statementEnd...statementEnd))) match no row saved from them")
-                }
-                if !match.changed.isEmpty {
-                    why.append("\(match.changed.count) saved under the same key or statement ID differ from what the API reports")
-                }
-                decision.refused = why.joined(separator: "; ")
-                return decision
+            var why: [String] = []
+            if !match.unmatched.isEmpty {
+                why.append("\(kindList(match.unmatchedKinds)) at or before the statements' last row "
+                    + "(\(Funds.dayRange(statementEnd...statementEnd))) match no row saved from them")
             }
-            // Saving needs euros: the phone has no ECB rates (D21).
-            let foreign = Set(match.fresh.map(\.0.currency)).subtracting([eur])
-            if !foreign.isEmpty { decision.refused = text(Set(foreign.map(Refusal.foreignWallet))) }
+            if !match.changed.isEmpty {
+                why.append("\(match.changed.count) saved under the same key or statement ID differ from what the API reports")
+            }
+            if !why.isEmpty { decision.refused = why.joined(separator: "; ") }
             return decision
+        }
+
+        // MARK: - Valuing
+
+        struct Valued {
+            let candidate: Candidate
+            let instrumentKey: String?
+            let amountEur: Decimal
+            let rate: Decimal?
+        }
+
+        struct Valuation {
+            var save: [Valued] = []
+            // New items not saved, and what the first of them waits for.
+            var waiting = 0
+            var waitingFor: String?
+            var refused: String?
+        }
+
+        // A euro item at its amount; any other at the ECB rate of its UTC day in cents, half up, as a statement
+        // import values its row (D21), and only once the ECB has published on or after that day, so no later fetch
+        // can give it another rate (D26). Nothing from the first item that can't be valued yet on is saved: the next
+        // run reads back to a week before the newest saved event of the endpoint's kinds, so it reads it again.
+        static func value(_ fresh: [(Candidate, String?)], rates: ECBRates?, fetchProblem: String?) -> Valuation {
+            var valuation = Valuation()
+            var refusals = Set<Refusal>()
+            var valued: [Valued] = []
+            var firstWaiting: Date?
+            for (c, key) in fresh.sorted(by: { $0.0.occurredAt < $1.0.occurredAt }) {
+                guard let need = BrokerEvents.rateNeeded(currency: c.currency, counterCurrency: c.counterCurrency, at: c.occurredAt)
+                else {
+                    valued.append(Valued(candidate: c, instrumentKey: key, amountEur: c.amount, rate: nil))
+                    continue
+                }
+                let day = Funds.dayStart(c.occurredAt)
+                let lookup = rates?.lookup(need) ?? .notCovered
+                switch lookup {
+                case .rate(let found):
+                    let amountEur = c.currency == eur ? c.amount : Funds.cents(c.amount / found.rate)
+                    valued.append(Valued(candidate: c, instrumentKey: key, amountEur: amountEur, rate: found.rate))
+                case .notYet, .notCovered:
+                    guard firstWaiting == nil else { continue }
+                    firstWaiting = c.occurredAt
+                    if lookup == .notCovered, let fetchProblem {
+                        valuation.waitingFor = "the ECB's rates, which couldn't be fetched (\(fetchProblem))"
+                    } else {
+                        valuation.waitingFor = "the ECB's \(need.currency) rate of \(Funds.dayRange(day...day))"
+                    }
+                case .tooOld:
+                    refusals.insert(.noRate(need.currency, day))
+                case .unpublished:
+                    refusals.insert(.unpublishedCurrency(need.currency))
+                }
+            }
+            guard refusals.isEmpty else {
+                valuation.refused = text(refusals)
+                return valuation
+            }
+            valuation.save = firstWaiting.map { first in valued.filter { $0.candidate.occurredAt < first } } ?? valued
+            valuation.waiting = fresh.count - valuation.save.count
+            return valuation
         }
 
         // MARK: - Mapping
 
         // An API item as the event it would be saved as: units positive, cash signed by kind, in the
-        // wallet it moved. Only euros can be saved; another wallet's item can still match a statement row.
+        // wallet it moved.
         struct Candidate {
             let kind: BrokerEventKind
             let occurredAt: Date
@@ -267,13 +349,22 @@ extension CoreLogic {
             var transfer = false
             // The key a statement saves a fill's row under: Trading 212's ID is "EOF" and the fill's id (D25).
             var statementKey: String?
+            // A conversion's net amount received (to + fee), its fee (≤ 0) and both currencies, as a statement saves it.
+            var counterAmount: Decimal?
+            var counterCurrency: String?
+            var fee: Decimal?
+            var feeCurrency: String?
         }
 
         enum Refusal: Hashable {
-            case foreignWallet(String)
             case unknownType(String)
             case returnOfCapital(String)
             case noSide
+            // Cash movements in another currency on this UTC day that aren't one conversion.
+            case unpairedConversion(Date)
+            case unpublishedCurrency(String)
+            // No ECB rate in the week up to this UTC day.
+            case noRate(String, Date)
         }
 
         enum Mapped {
@@ -311,6 +402,39 @@ extension CoreLogic {
                 name: d.instrument.name, units: d.quantity.map(abs), amount: d.amount, currency: d.currency ?? eur, importKey: key))
         }
 
+        // Cash movements as events. Trading 212 reports a conversion as a withdrawal and a deposit in the same second
+        // in two currencies, with its fee, if any, in the currency received and the deposit before it: one conversion
+        // event, as a statement saves its row, keyed t212:v1:conv:<withdrawal's reference>+<deposit's reference>
+        // (D26). A second whose deposits or withdrawals touch another wallet is read only as exactly that.
+        static func map(_ items: [Trading212Transaction]) -> [Mapped] {
+            let legTypes: Set<String> = ["WITHDRAW", "DEPOSIT", "FEE"]
+            // Pages can shift while they're read, so an item can come twice.
+            var seen = Set<String>()
+            let unique = items.filter { seen.insert(reference($0)).inserted }
+            let legs = Dictionary(grouping: unique.filter { legTypes.contains($0.type) }) { second($0.dateTime) }
+            let conversions = Set(legs.filter { $0.value.contains { $0.type != "FEE" && $0.currency != eur } }.keys)
+            return unique.filter { !legTypes.contains($0.type) || !conversions.contains(second($0.dateTime)) }.map(map)
+                + conversions.sorted().map { conversion(legs[$0]!, at: $0) }
+        }
+
+        static func conversion(_ legs: [Trading212Transaction], at time: Date) -> Mapped {
+            let from = legs.filter { $0.type == "WITHDRAW" }, to = legs.filter { $0.type == "DEPOSIT" }
+            let fees = legs.filter { $0.type == "FEE" }
+            guard from.count == 1, to.count == 1, fees.count <= 1, from[0].currency != to[0].currency,
+                  from[0].currency == eur || to[0].currency == eur, fees.allSatisfy({ $0.currency == to[0].currency })
+            else { return .refused(.unpairedConversion(Funds.dayStart(time))) }
+            let fee = fees.first.map { -abs($0.amount) } ?? 0
+            return .event(Candidate(
+                kind: .conversion, occurredAt: time, apiTicker: nil, isin: nil, name: nil, units: nil, amount: -abs(from[0].amount),
+                currency: from[0].currency, importKey: "t212:v1:conv:\(reference(from[0]))+\(reference(to[0]))",
+                counterAmount: abs(to[0].amount) + fee, counterCurrency: to[0].currency, fee: fee, feeCurrency: to[0].currency))
+        }
+
+        // Its reference, or what it says when it has none.
+        static func reference(_ t: Trading212Transaction) -> String {
+            t.reference ?? "tx:\(t.type):\(Trading212CSV.keyTime.string(from: t.dateTime)):\(t.currency)\(t.amount)"
+        }
+
         // Signed by type. A transfer is money in or out like a deposit or withdrawal.
         static func map(_ t: Trading212Transaction) -> Mapped {
             let kind: BrokerEventKind, amount: Decimal
@@ -322,11 +446,9 @@ extension CoreLogic {
             case "FEE": (kind, amount) = (.fee, -abs(t.amount))
             default: return .refused(.unknownType(t.type))
             }
-            let key = t.reference.map { "t212:v1:\($0)" }
-                ?? "t212:v1:tx:\(t.type):\(Trading212CSV.keyTime.string(from: t.dateTime)):\(t.currency)\(t.amount)"
             return .event(Candidate(
                 kind: kind, occurredAt: second(t.dateTime), apiTicker: nil, isin: nil, name: nil, units: nil, amount: amount,
-                currency: t.currency, importKey: key, transfer: t.type == "TRANSFER"))
+                currency: t.currency, importKey: "t212:v1:\(reference(t))", transfer: t.type == "TRANSFER"))
         }
 
         // MARK: - Matching
@@ -364,10 +486,10 @@ extension CoreLogic {
                 c.apiTicker.map { resolver.key(apiTicker: $0, isin: c.isin) }
             }
 
-            func fingerprint(of c: Candidate) -> BrokerEvents.Fingerprint? {
-                // Only a euro item's amount is its euro amount.
+            func fingerprint(of c: Candidate, at time: Date? = nil) -> BrokerEvents.Fingerprint {
                 BrokerEvents.Fingerprint(kind: c.kind, instrumentKey: key(of: c), units: c.units, amount: c.amount,
-                                         currency: c.currency, amountEur: c.currency == eur ? c.amount : nil, at: c.occurredAt)
+                                         currency: c.currency, counterAmount: c.counterAmount, counterCurrency: c.counterCurrency,
+                                         fee: c.fee, at: time ?? c.occurredAt)
             }
 
             // Import keys of the statement events of these kinds by fingerprint, each to be claimed once.
@@ -413,7 +535,8 @@ extension CoreLogic {
                         pool[print]?.removeAll { $0 == e.importKey }
                         if pool[print]?.isEmpty == true { pool[print] = nil }
                     }
-                    guard BrokerEvents.same(e, kind: c.kind, units: c.units, amount: c.amount) else {
+                    guard BrokerEvents.same(e, kind: c.kind, units: c.units, amount: c.amount, counterAmount: c.counterAmount,
+                                            fee: c.fee) else {
                         result.changed.append(c.importKey)
                         return false
                     }
@@ -433,7 +556,8 @@ extension CoreLogic {
                 }
                 var notMatched: [Candidate] = []
                 for c in left {
-                    guard let print = fingerprint(of: c), let key = pool[print]?.first else {
+                    let print = fingerprint(of: c)
+                    guard let key = pool[print]?.first else {
                         notMatched.append(c)
                         continue
                     }
@@ -483,10 +607,17 @@ extension CoreLogic {
 
         static func text(_ refusals: Set<Refusal>) -> String {
             var parts: [String] = []
-            let wallets = Set(refusals.compactMap { if case .foreignWallet(let c) = $0 { c } else { nil } }).sorted()
-            if !wallets.isEmpty {
-                parts.append("activity in a \(wallets.joined(separator: " or ")) wallet can't be followed from the API (it doesn't "
-                    + "report conversions); import a statement covering it from the Mac")
+            let days = refusals.compactMap { if case .unpairedConversion(let d) = $0 { d } else { nil } }.sorted()
+            if !days.isEmpty {
+                parts.append("cash movements in another currency on \(days.map { Funds.dayRange($0...$0) }.joined(separator: ", ")) "
+                    + "don't form one currency conversion (a withdrawal and a deposit in the same second, one of them in "
+                    + "euros, with at most one fee, in the currency received)")
+            }
+            let unpublished = refusals.compactMap { if case .unpublishedCurrency(let c) = $0 { c } else { nil } }.sorted()
+            if !unpublished.isEmpty { parts.append("the ECB publishes no rate for \(unpublished.joined(separator: " or "))") }
+            let missing = refusals.compactMap { if case .noRate(let c, let d) = $0 { (d, c) } else { nil } }.sorted { $0 < $1 }
+            for (day, currency) in missing {
+                parts.append("the ECB published no \(currency) rate in the week up to \(Funds.dayRange(day...day))")
             }
             let types = refusals.compactMap { if case .unknownType(let t) = $0 { t } else { nil } }.sorted()
             if !types.isEmpty { parts.append("Trading 212 reports \(types.joined(separator: ", ")), which the app doesn't model") }
@@ -527,7 +658,7 @@ extension Trading212Endpoint {
         switch self {
         case .orders: [.buy, .sell, .splitClose, .splitOpen]
         case .dividends: [.dividend]
-        case .transactions: [.deposit, .withdrawal, .interest, .fee]
+        case .transactions: [.deposit, .withdrawal, .interest, .fee, .conversion]
         case .summary, .positions: []
         }
     }

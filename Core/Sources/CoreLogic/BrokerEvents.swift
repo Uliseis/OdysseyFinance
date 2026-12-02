@@ -186,8 +186,8 @@ extension CoreLogic {
             case unsupportedConversions([String])
             // "yyyy-MM-dd USD" for every rate a new event needs and the import wasn't given.
             case missingRates([String])
-            // New euro rows of a kind the API sync saved an event of, left unmatched, where the statement
-            // covers it (a dividend's UTC day, else the statement's span): one could be that event.
+            // New rows of a kind the API sync saved an event of, left unmatched, where the statement covers
+            // it (a dividend's UTC day, else the statement's span): one could be that event.
             case unmatchedByAPI([String])
         }
 
@@ -258,7 +258,7 @@ extension CoreLogic {
                 let row = incoming[key]!
                 guard let event = existing[key] ?? apiFills[key] else { return false }
                 return event.source == apiSource
-                    ? !same(event, kind: row.kind, units: row.units, amount: row.amount)
+                    ? !same(event, kind: row.kind, units: row.units, amount: row.amount, counterAmount: row.counterAmount, fee: row.fee)
                     : Content(event) != Content(row)
             }
             guard changed.isEmpty else { throw ImportError.changedRows(changed) }
@@ -291,8 +291,8 @@ extension CoreLogic {
 
             let unsupported = fresh.filter { $0.kind == .conversion && $0.currency != eur && $0.counterCurrency != eur }
             guard unsupported.isEmpty else { throw ImportError.unsupportedConversions(unsupported.map(\.importKey)) }
-            // A row the API sync saved first is that event (D23): each event matched once, by fingerprint.
-            // The API reports euros only.
+            // A row the API sync saved first is that event (D23): each event matched once, by fingerprint, in
+            // whatever wallet, a conversion included (D26).
             let instruments = Instruments(saved: saved, incoming: order.map { incoming[$0]! })
             // An API event saved under a row's own key (its reference is the row's ID), or for the fill the row's
             // ID names, is that row; every such match comes before any fingerprint.
@@ -301,17 +301,17 @@ extension CoreLogic {
             var unclaimedAPI = saved.filter { $0.source == apiSource && !claimedByKey.contains($0.id) }
                 .compactMap { e in Fingerprint(e).map { (print: $0, event: e) } }
             let toInsert = fresh.filter { row in
-                guard row.currency == eur,
-                      let print = Fingerprint(kind: row.kind, instrumentKey: instruments.key(for: row), units: row.units,
-                                              amount: row.amount, currency: row.currency, amountEur: row.amount, at: row.occurredAt),
-                      let i = unclaimedAPI.firstIndex(where: { $0.print == print }) else { return true }
+                let print = Fingerprint(kind: row.kind, instrumentKey: instruments.key(for: row), units: row.units,
+                                        amount: row.amount, currency: row.currency, counterAmount: row.counterAmount,
+                                        counterCurrency: row.counterCurrency, fee: row.fee, at: row.occurredAt)
+                guard let i = unclaimedAPI.firstIndex(where: { $0.print == print }) else { return true }
                 unclaimedAPI.remove(at: i)
                 return false
             }
             let insertedKeys = Set(toInsert.map(\.importKey))
-            // An API event of a new euro row's kind left unmatched where the row's statement covers it (its
-            // UTC day for a dividend, else that file's span from its first new row to its last row) could be
-            // that row reported differently. A kind the API saved nothing of there refuses nothing.
+            // An API event of a new row's kind left unmatched where the row's statement covers it (its UTC day
+            // for a dividend, else that file's span from its first new row to its last row) could be that row
+            // reported differently. A kind the API saved nothing of there refuses nothing.
             var firstNew: [Int: Date] = [:], lastRow: [Int: Date] = [:]
             for key in order {
                 let at = incoming[key]!.occurredAt
@@ -325,7 +325,6 @@ extension CoreLogic {
                 spans[i] = first.addingTimeInterval(-clockSlack)...max(first, lastRow[i]!).addingTimeInterval(clockSlack)
             }
             let unmatchedByAPI = toInsert.filter { row in
-                guard row.currency == eur else { return false }
                 let covered = files[row.importKey]!.compactMap { spans[$0] }
                 return unclaimedAPI.contains { api in
                     api.print.kind == row.kind && (row.kind == .dividend
@@ -404,11 +403,12 @@ extension CoreLogic {
             }
         }
 
-        // What identifies a broker event whoever reported it, a statement or the API (D23), since their
+        // What identifies a broker event whoever reported it, a statement or the API (D23, D26), since their
         // keys differ: a trade by its instrument, units, cash and second; a split leg by its instrument,
-        // units and second; a dividend by its instrument and euro amount on its UTC day; a cash movement
-        // by its cash and second, never its day alone (interest can repeat the same amount day after day).
-        // A conversion has none: the API doesn't report them.
+        // units and second; a dividend by its instrument and cash on its UTC day; a cash movement by its
+        // cash and second, never its day alone (interest can repeat the same amount day after day); a
+        // conversion by what left one wallet, what reached the other, its fee and its second. Cash is in
+        // its own wallet's currency, so no rate is needed to match.
         struct Fingerprint: Hashable {
             let kind: BrokerEventKind
             let key: String?
@@ -417,39 +417,43 @@ extension CoreLogic {
             let currency: String?
             let second: Date?
             let day: Date?
+            let counterAmount: Decimal?
+            let counterCurrency: String?
+            let fee: Decimal?
 
-            init?(kind: BrokerEventKind, instrumentKey: String?, units: Decimal?, amount: Decimal, currency: String,
-                  amountEur: Decimal?, at: Date) {
+            init(kind: BrokerEventKind, instrumentKey: String?, units: Decimal?, amount: Decimal, currency: String,
+                 counterAmount: Decimal? = nil, counterCurrency: String? = nil, fee: Decimal? = nil, at: Date) {
                 let second = Date(timeIntervalSinceReferenceDate: (at.timeIntervalSinceReferenceDate).rounded(.down))
                 self.kind = kind
+                let conversion = kind == .conversion
+                (self.counterAmount, self.counterCurrency, self.fee) = conversion ? (counterAmount, counterCurrency, fee ?? 0) : (nil, nil, nil)
                 switch kind {
                 case .buy, .sell:
                     (key, self.units, self.amount, self.currency, self.second, day) = (instrumentKey, units, amount, currency, second, nil)
                 case .splitClose, .splitOpen:
                     (key, self.units, self.amount, self.currency, self.second, day) = (instrumentKey, units, nil, nil, second, nil)
                 case .dividend:
-                    // Without its euro amount, its own amount in its currency, which no euro amount matches.
-                    (key, self.units, self.amount, self.currency, self.second, day) = (instrumentKey, nil, amountEur ?? amount,
-                                                                                       amountEur == nil ? currency : nil, nil,
+                    (key, self.units, self.amount, self.currency, self.second, day) = (instrumentKey, nil, amount, currency, nil,
                                                                                        Funds.dayStart(at))
-                case .interest, .deposit, .withdrawal, .fee:
+                case .interest, .deposit, .withdrawal, .fee, .conversion:
                     (key, self.units, self.amount, self.currency, self.second, day) = (nil, nil, amount, currency, second, nil)
-                case .conversion:
-                    return nil
                 }
             }
 
             init?(_ e: BrokerEvent) {
                 guard let kind = BrokerEventKind(rawValue: e.kind) else { return nil }
                 self.init(kind: kind, instrumentKey: e.instrumentKey, units: e.units, amount: e.amount, currency: e.currency,
-                          amountEur: e.amountEur, at: e.occurredAt)
+                          counterAmount: e.counterAmount, counterCurrency: e.counterCurrency, fee: e.fee, at: e.occurredAt)
             }
         }
 
-        // The same event whoever reported it, once a key or a statement's ID pairs them: its kind and units, and its
-        // cash unless it's a split leg, which moves none (the import saves one with none, whatever Total prints).
-        static func same(_ e: BrokerEvent, kind: BrokerEventKind, units: Decimal?, amount: Decimal) -> Bool {
+        // The same event whoever reported it, once a key or a statement's ID pairs them: its kind and units, its
+        // cash unless it's a split leg, which moves none (the import saves one with none, whatever Total prints),
+        // and for a conversion what it received and its fee.
+        static func same(_ e: BrokerEvent, kind: BrokerEventKind, units: Decimal?, amount: Decimal,
+                         counterAmount: Decimal? = nil, fee: Decimal? = nil) -> Bool {
             e.kind == kind.rawValue && e.units == units && (kind == .splitClose || kind == .splitOpen || e.amount == amount)
+                && (kind != .conversion || (e.counterAmount == counterAmount && (e.fee ?? 0) == (fee ?? 0)))
         }
 
         // MARK: - Helpers
@@ -459,10 +463,16 @@ extension CoreLogic {
         private static let positionKinds: Set<BrokerEventKind> = [.buy, .sell, .splitClose, .splitOpen, .dividend]
         private static let rateDay = StatementCSV.formatter("yyyy-MM-dd", tz: "UTC")
 
-        // A conversion paid in euros still needs the rate: its fee and what it bought are in the other currency.
         private static func rateNeeded(_ row: Trading212CSV.Row) -> CurrencyDay? {
-            let foreign = row.currency != eur ? row.currency : row.counterCurrency.flatMap { $0 == eur ? nil : $0 }
-            return foreign.map { CurrencyDay(day: rateDay.string(from: row.occurredAt), currency: $0) }
+            rateNeeded(currency: row.currency, counterCurrency: row.counterCurrency, at: row.occurredAt)
+        }
+
+        // The rate an event touching a wallet other than the euro one is valued at, a statement's row or an API
+        // item alike (D26). A conversion paid in euros still needs it: its fee and what it bought are in the other
+        // currency.
+        static func rateNeeded(currency: String, counterCurrency: String?, at: Date) -> CurrencyDay? {
+            let foreign = currency != eur ? currency : counterCurrency.flatMap { $0 == eur ? nil : $0 }
+            return foreign.map { CurrencyDay(day: rateDay.string(from: at), currency: $0) }
         }
 
         // Saved from a row without an ID: t212:v1:<kind>:…#<n>. An ID never holds a '#'.

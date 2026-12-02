@@ -43,7 +43,7 @@ final class Trading212VerificationTests: XCTestCase {
         let fake = FakeTrading212(
             orders: [
                 "": F.page([
-                    F.fill("8000000010", "2030-02-11T15:00:00Z", units: "1", net: "-9.00", wallet: "USD"), // refused
+                    F.fill("8000000010", "2030-02-11T15:00:00Z", units: "1", net: "-9.00", wallet: "USD"), // after, in dollars
                     F.fill("8000000009", "2030-02-10T15:00:00Z", units: "1", net: "-50"),                  // after the statements
                     F.fill("8000000005", "2030-02-01T06:00:00Z", side: "BUY", type: "STOCK_SPLIT", units: "45", net: "0"),
                     F.fill("8000000004", "2030-02-01T06:00:00Z", side: "SELL", type: "STOCK_SPLIT", units: "4.5", net: "0"),
@@ -71,14 +71,15 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertTrue(orders.complete)
         XCTAssertNil(orders.problem)
         XCTAssertEqual(orders.types, ["TRADE": 5, "STOCK_SPLIT": 2, "SPIN_OFF": 1])
-        XCTAssertEqual(orders.refused, 2)
+        XCTAssertEqual(orders.refused, 1)
         XCTAssertEqual(orders.matchedByKey, 0)
         XCTAssertEqual(orders.matchedByStatementKeyForm, ["EOF<fill id>": 1])
         XCTAssertEqual(orders.orderIdFormRows, 1)
         XCTAssertEqual(orders.matchedByFingerprint, 3, "the 4 January buy and both split legs")
         XCTAssertEqual(orders.unmatched, ["buy": 1])
         XCTAssertEqual(orders.nearMisses, ["buy": 1])
-        XCTAssertEqual(orders.newerThanStatements, 1)
+        XCTAssertEqual(orders.newerThanStatements, 2)
+        XCTAssertEqual(orders.newerInOtherWallets, 1)
         XCTAssertEqual(orders.statementRowsWithoutTwin, ["buy": 1])
         XCTAssertEqual(orders.oldestItemDaysAgo, 44)
         XCTAssertEqual(orders.reachesFirstStatementRow, true)
@@ -88,12 +89,15 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertTrue(orders.pageSpans.allSatisfy { $0.newestSecondsAgo! <= $0.oldestSecondsAgo! })
         XCTAssertLessThanOrEqual(orders.pageSpans[0].oldestSecondsAgo!, orders.pageSpans[1].newestSecondsAgo!)
         XCTAssertEqual(orders.pageSpans[0].newestSecondsAgo, 3 * 86_400 + 21 * 3600, "11 February 15:00")
-        // The sync reads back to 25 January, a week before the split: it would refuse the USD buy's wallet.
+        // The sync reads back to 25 January, a week before the split: it would save both buys, the dollar one at the
+        // ECB rate of its day.
         XCTAssertEqual(orders.syncWindowItems, 4)
         XCTAssertEqual(orders.syncWindowAlreadySaved, 2)
         XCTAssertEqual(orders.syncWindowUnmatched, [:])
-        XCTAssertEqual(orders.syncWouldSave, 0)
-        XCTAssertEqual(orders.syncRefuses, true)
+        XCTAssertEqual(orders.syncWouldSave, 2)
+        XCTAssertEqual(orders.syncNeedsRates, 1)
+        XCTAssertEqual(orders.syncRefuses, false)
+        XCTAssertEqual(orders.conversions, 0)
 
         XCTAssertEqual(report.dividends.unmatched, ["dividend": 2])
         XCTAssertEqual(report.dividends.nearMisses, ["dividend": 1])
@@ -202,6 +206,39 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertEqual(orders.syncWindowUnmatched, [:])
         XCTAssertEqual(orders.syncWouldSave, 1)
         XCTAssertEqual(orders.syncRefuses, false)
+    }
+
+    // Conversions read from cash movements, counted as found, matched to the statements' conversion rows, or a second
+    // off one; and how many cash movements carry a statement conversion's ID as their reference (D26).
+    func test_conversionsAreCounted_foundMatchedAndNearlyMatched() async throws {
+        let (ctx, account) = try setUp()
+        for (key, when, from, to) in [("t212:v1:CV00000001", "2030-02-01T09:00:00Z", "-200.00", "215.68"),
+                                      ("t212:v1:CV00000002", "2030-01-31T08:00:00Z", "-50.00", "53.90")] {
+            ctx.insert(BrokerEvent(
+                id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: key), account: account, kind: "conversion",
+                occurredAt: F.at(when), amount: F.d(from), currency: "EUR", amountEur: F.d(from), fxRateUsed: F.d("1.08"),
+                counterAmount: F.d(to), counterCurrency: "USD", fee: key.hasSuffix("1") ? F.d("-0.32") : 0, feeCurrency: "USD",
+                source: "statement", importKey: key))
+        }
+        try ctx.save()
+        let fake = FakeTrading212(transactions: ["": F.page([
+            F.transaction("cv-1f", "2030-02-01T09:00:00Z", type: "FEE", amount: "-0.32", currency: "USD"),
+            F.transaction("CV00000001", "2030-02-01T09:00:00Z", type: "DEPOSIT", amount: "216.00", currency: "USD"),
+            F.transaction("cv-1w", "2030-02-01T09:00:00Z", type: "WITHDRAW", amount: "-200.00"),
+            F.transaction("cv-2d", "2030-01-31T08:00:01Z", type: "DEPOSIT", amount: "53.90", currency: "USD"),
+            F.transaction("cv-2w", "2030-01-31T08:00:01Z", type: "WITHDRAW", amount: "-50.00"),
+        ])])
+        let report = try await Sync.verify(account: account, source: fake, in: ctx, now: now) { _ in }
+
+        let transactions = report.transactions
+        XCTAssertEqual(transactions.conversions, 2)
+        XCTAssertEqual(transactions.conversionsMatched, 1)
+        XCTAssertEqual(transactions.unmatched, ["conversion": 1])
+        XCTAssertEqual(transactions.nearMisses, ["conversion": 1])
+        XCTAssertEqual(transactions.referencesNamingStatementConversions, 1)
+        XCTAssertEqual(transactions.refused, 0)
+        let json = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
+        XCTAssertFalse(json.contains("CV0") || json.contains("cv-"), "counts only")
     }
 
     // A row the fill's ID names with other units is a change, in the whole history as in the sync's window.
