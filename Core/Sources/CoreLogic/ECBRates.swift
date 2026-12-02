@@ -72,15 +72,15 @@ extension CoreLogic {
             case unpublished
         }
 
-        // The rate a statement import would value an item of that day at (D21): the last publication on or
-        // before it, no more than a week before, through the Mac's own BrokerEvents.dayRates. Only once the
-        // ECB has published on or after the day, so no later fetch can give it another.
+        // The rate a statement import would value an item of that day at (D21), through the Mac's own
+        // BrokerEvents.dayRates: the last publication on or before it, no more than a week before, and only once
+        // the ECB has published on or after the day, so no later fetch can give it another (D26).
         public func lookup(_ need: BrokerEvents.CurrencyDay) -> Lookup {
             guard published.contains(need.currency) else { return .unpublished }
             guard let day = FX.isoDayToDate(need.day), newest >= day else { return .notYet }
             guard let points = rates[need.currency] else { return .notCovered }
             let kept = points.map { EcbRate(date: $0.day, currency: need.currency, rate: $0.rate) }
-            if let rate = BrokerEvents.dayRates(for: [need], from: kept).first { return .rate(rate) }
+            if let rate = BrokerEvents.dayRates(for: [need], from: kept, publishedThrough: newest).first { return .rate(rate) }
             if points.contains(where: { $0.day <= day }) { return .tooOld }
             // A publication before `from` could still be within the week.
             return from <= day.addingTimeInterval(-Double(BrokerEvents.maxRateAgeDays) * 86_400) ? .tooOld : .notCovered

@@ -523,6 +523,23 @@ final class OdysseyMCPTests: XCTestCase {
                                .init(day: "2030-01-05", currency: "USD", rate: Decimal(string: "1.08")!, published: "2030-01-04")])
     }
 
+    // A file whose newest publication is Friday can't yet say Saturday's rate is Friday's: the phone's sync would wait
+    // for Monday's, so the import does too, rather than store a rate a later file could change (D26).
+    func test_trading212Rows_afterTheECBFilesNewestPublication_waitForIt() async throws {
+        let account = try writeTrading212Snapshot()
+        let files = try writeStatements()
+        let ecb = dir.appending(path: "eurofxref-hist.xml")
+        try ecbXml.replacingOccurrences(of: #"<Cube time="2030-01-07"><Cube currency="USD" rate="1.2"/></Cube>"#, with: "")
+            .write(to: ecb, atomically: true, encoding: .utf8)
+
+        let out = try json(await proposeT212(catalog(), account, [files.second], extra: ["ecbXmlPath": .string(ecb.path)]))
+        let op = try XCTUnwrap((out["ops"] as? [[String: Any]])?.first)
+        XCTAssertEqual(op["status"] as? String, "failed", "\(op)")
+        let message = try XCTUnwrap(op["message"] as? String)
+        XCTAssertTrue(message.contains("no ECB rate for 2030-01-05 USD: the ECB hasn't published on or after that day yet"),
+                      message)
+    }
+
     func test_trading212Rates_areFetchedOnlyWhenAForeignWalletNeedsThem() async throws {
         let account = try writeTrading212Snapshot()
         let files = try writeStatements()

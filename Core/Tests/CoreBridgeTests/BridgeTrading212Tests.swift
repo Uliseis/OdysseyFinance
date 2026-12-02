@@ -166,8 +166,9 @@ final class BridgeTrading212Tests: XCTestCase {
             return try XCTUnwrap(outcome.ops.first?.message)
         }
         XCTAssertEqual(try refusal(importOp([full], [], into: s.stocks)),
-                       "Import refused: no ECB rate published in the week up to 2030-01-04 USD: propose the import again so the server "
-                           + "embeds them, with a current ECB file if one was named")
+                       "Import refused: no ECB rate for 2030-01-04 USD: the ECB hasn't published on or after that day yet, or "
+                           + "published none in the week up to it; propose the import again once it has, so the server embeds "
+                           + "the rate, with a current ECB file if one was named")
         XCTAssertEqual(try refusal(importOp([full], rates, into: s.funds)),
                        "Import refused: Funds isn't valued from Trading 212: set its live source to t212 first")
         XCTAssertEqual(try refusal(importOp([header + "\nSpin-off,2030-01-02 09:00:00+00:00,,,,,X1,,,,,,,1.00,EUR,,,,,,,,"], [],

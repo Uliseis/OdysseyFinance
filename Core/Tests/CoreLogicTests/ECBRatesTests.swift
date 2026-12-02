@@ -41,6 +41,9 @@ final class ECBRatesTests: XCTestCase {
                        .rate(.init(day: "2030-01-25", currency: "USD", rate: d("1.0856"), published: "2030-01-25")))
         XCTAssertEqual(kept.lookup(usd("2030-01-26")), .notYet)
         XCTAssertEqual(kept.lookup(usd("2030-01-28")), .notYet)
+        // The Mac's import picks none for those days from the same file.
+        let parsed = FX.parseEcbXml(FakeECB.usd(["2030-01-24": "1.0830", "2030-01-25": "1.0856"]))
+        XCTAssertEqual(B.dayRates(for: [usd("2030-01-26"), usd("2030-01-28")], from: parsed), [])
     }
 
     // The ECB never goes a week without publishing: an older rate isn't the day's.
