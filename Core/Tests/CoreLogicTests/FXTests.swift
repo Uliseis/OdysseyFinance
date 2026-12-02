@@ -59,6 +59,32 @@ final class FXTests: XCTestCase {
         XCTAssertEqual(FX.parseEcbXml(xml).map(\.currency), ["USD"])
     }
 
+    // The full history (some 7,000 days of 30-odd currencies, about 8 MB) is parsed on the phone when an item is
+    // older than the 90-day file reaches, so it must stay quick.
+    func testParseEcbXmlReadsAFullHistorySizedFileQuickly() {
+        let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        let cubes = (0..<32).map { (n: Int) -> String in
+            let code = "Z\(letters[n / 26])\(letters[n % 26])"
+            return #"<Cube currency="\#(code)" rate="1.\#(1000 + n)"/>"#
+        }.joined()
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.dateFormat = "yyyy-MM-dd"
+        let start = day("2000-01-03")
+        let days = (0..<7_000).map { n in
+            #"<Cube time="\#(format.string(from: start.addingTimeInterval(Double(n) * 86_400)))">"# + cubes + "</Cube>"
+        }
+        let xml = "<Cube>" + days.reversed().joined() + "</Cube>"
+        XCTAssertGreaterThan(xml.utf8.count, 7_000_000)
+
+        let began = Date()
+        let rates = FX.parseEcbXml(xml)
+        let seconds = Date().timeIntervalSince(began)
+        XCTAssertEqual(rates.count, 7_000 * 32)
+        XCTAssertLessThan(seconds, 2.5, "a check per rate made this many times slower")
+    }
+
     func testIngestDedupesOnDateCurrency() throws {
         let ctx = try makeContext()
         let xml = try loadFixture()
