@@ -376,6 +376,19 @@ final class FundPriceClientsTests: XCTestCase {
         XCTAssertEqual(try EODHDClient.decodeListing(json, isin: "ZZ0000000S01", currency: "USD").symbol, "ZZA.US")
     }
 
+    func testEODHDSearchSkipsARowWhoseCodeIsntAString() throws {
+        let json = Data("""
+        [
+          {"Code":1234,"Exchange":"HK","Currency":"HKD","ISIN":"ZZ0000000S01"},
+          {"Code":"0P0000ZZZB","Exchange":"EUFUND","Name":"Example Fund","Currency":"EUR","ISIN":"ZZ0000000A00"},
+          {"Code":"ZZA","Exchange":"US","Currency":"USD","ISIN":"ZZ0000000S01"}
+        ]
+        """.utf8)
+        XCTAssertEqual(try EODHDClient.decodeSearch(json, isin: "ZZ0000000A00"),
+                       FundInfo(isin: "ZZ0000000A00", name: "Example Fund", currency: "EUR"))
+        XCTAssertEqual(try EODHDClient.decodeListing(json, isin: "ZZ0000000S01", currency: "USD").symbol, "ZZA.US")
+    }
+
     func testEODHDListingIgnoresTheFundRowAndOtherCurrencies() {
         let fundOnly = Data(#"[{"Code":"0P0000ZZZC","Exchange":"EUFUND","Currency":"EUR","ISIN":"ZZ0000000S01"}]"#.utf8)
         for (body, currency) in [(fundOnly, "EUR"), (stockSearch, "CAD"), (Data("[]".utf8), "USD")] {
