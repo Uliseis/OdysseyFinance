@@ -2,7 +2,6 @@ import Foundation
 import CryptoKit
 import SwiftData
 import CoreModel
-import CoreIntegrations
 
 extension CoreLogic {
     // A stock broker's history saved on an investment account (D20), imported from Trading 212's
@@ -183,8 +182,8 @@ extension CoreLogic {
             case unsupportedConversions([String])
             // "yyyy-MM-dd USD" for every rate a new event needs and the import wasn't given.
             case missingRates([String])
-            // New euro rows dated where the API sync already saved that kind's history (a dividend by its
-            // UTC day) that match none of its events: one could be an API event reported differently.
+            // New euro rows of a kind the API sync saved an event of, left unmatched, where the statement
+            // covers it (a dividend's UTC day, else the statement's span): one could be that event.
             case unmatchedByAPI([String])
         }
 
@@ -277,26 +276,28 @@ extension CoreLogic {
             // A row the API sync saved first is that event (D23): each event matched once, by fingerprint.
             // The API reports euros only.
             let instruments = Instruments(saved: saved, incoming: order.map { incoming[$0]! })
-            var apiPrints = saved.filter { $0.source == apiSource }.compactMap(Fingerprint.init)
-                .reduce(into: [Fingerprint: Int]()) { $0[$1, default: 0] += 1 }
+            var unclaimedAPI = saved.filter { $0.source == apiSource }.compactMap { e in Fingerprint(e).map { (print: $0, event: e) } }
             let toInsert = fresh.filter { row in
                 guard row.currency == eur,
                       let print = Fingerprint(kind: row.kind, instrumentKey: instruments.key(for: row), units: row.units,
                                               amount: row.amount, currency: row.currency, amountEur: row.amount, at: row.occurredAt),
-                      let left = apiPrints[print], left > 0 else { return true }
-                apiPrints[print] = left - 1
+                      let i = unclaimedAPI.firstIndex(where: { $0.print == print }) else { return true }
+                unclaimedAPI.remove(at: i)
                 return false
             }
             let insertedKeys = Set(toInsert.map(\.importKey))
-            // Where the API sync saved a kind's history, every euro row of it must be one of its events.
-            var apiNewest: [Trading212Endpoint: Date] = [:]
-            for e in saved where e.source == apiSource {
-                guard let endpoint = BrokerEventKind(rawValue: e.kind).flatMap(apiEndpoint) else { continue }
-                apiNewest[endpoint] = max(apiNewest[endpoint] ?? .distantPast, e.occurredAt)
-            }
+            // An API event of a new euro row's kind left unmatched where the statement covers it (its UTC
+            // day for a dividend, else the span from the first new row to the statement's last) could be
+            // that row reported differently. A kind the API saved nothing of there refuses nothing.
+            let lastRow = order.map { incoming[$0]!.occurredAt }.max()
+            let span = toInsert.map(\.occurredAt).min().flatMap { first in lastRow.map { first...max(first, $0) } }
             let unmatchedByAPI = toInsert.filter { row in
-                guard row.currency == eur, let endpoint = apiEndpoint(row.kind), let newest = apiNewest[endpoint] else { return false }
-                return row.kind == .dividend ? Funds.dayStart(row.occurredAt) <= Funds.dayStart(newest) : row.occurredAt <= newest
+                guard row.currency == eur, let span else { return false }
+                return unclaimedAPI.contains { api in
+                    api.print.kind == row.kind && (row.kind == .dividend
+                        ? Funds.dayStart(api.event.occurredAt) == Funds.dayStart(row.occurredAt)
+                        : span.contains(api.event.occurredAt))
+                }
             }
             guard unmatchedByAPI.isEmpty else { throw ImportError.unmatchedByAPI(unmatchedByAPI.map(\.importKey)) }
 
@@ -422,11 +423,6 @@ extension CoreLogic {
         private static func rateNeeded(_ row: Trading212CSV.Row) -> CurrencyDay? {
             let foreign = row.currency != eur ? row.currency : row.counterCurrency.flatMap { $0 == eur ? nil : $0 }
             return foreign.map { CurrencyDay(day: rateDay.string(from: row.occurredAt), currency: $0) }
-        }
-
-        // The API endpoint that reports a kind; conversions come only from statements.
-        private static func apiEndpoint(_ kind: BrokerEventKind) -> Trading212Endpoint? {
-            [Trading212Endpoint.orders, .dividends, .transactions].first { $0.kinds.contains(kind) }
         }
 
         // Saved from a row without an ID: t212:v1:<kind>:…#<n>. An ID never holds a '#'.
