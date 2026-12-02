@@ -261,7 +261,8 @@ final class InvestmentRefreshTests: XCTestCase {
             transactions: ["": F.page([F.transaction("tx-2", "2030-02-10T09:00:00Z", type: "DEPOSIT", amount: "200.00")])])
         let store = MemoryTrading212Cache()
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store,
+                                  followTrading212History: true, now: t212Now)
         XCTAssertEqual(outcome.updated, [account.id])
         XCTAssertEqual(outcome.failures, [])
         XCTAssertEqual(outcome.notices, ["Broker: 1 new Trading 212 event from the API."])
@@ -270,6 +271,32 @@ final class InvestmentRefreshTests: XCTestCase {
         let asked = await fake.asked
         XCTAssertEqual(asked, ["summary", "positions", "orders ", "dividends ", "transactions "])
         XCTAssertEqual(store.stored?.missingScopes, [])
+    }
+
+    // Off until turned on in Settings, so the verify tool's check comes before anything is saved.
+    @MainActor
+    func testTheHistoryIsFollowedOnlyOnceTurnedOn() async throws {
+        let ctx = try S.makeContext()
+        let account = try t212Account(ctx, statements: true)
+        let fake = FakeTrading212(
+            positions: positions(),
+            transactions: ["": F.page([F.transaction("tx-2", "2030-02-10T09:00:00Z", type: "DEPOSIT", amount: "200.00")])])
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
+                                  followTrading212History: false, now: t212Now)
+        XCTAssertEqual(outcome.updated, [account.id], "the value is still saved")
+        XCTAssertEqual(outcome.notices, [])
+        let asked = await fake.asked
+        XCTAssertEqual(asked, ["summary", "positions"])
+    }
+
+    func testTheHistorySettingIsPerDeviceAndOffByDefault() throws {
+        let suite = "t212-follow-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(CoreLogic.Trading212Sync.followsHistory(defaults))
+        defaults.set(true, forKey: CoreLogic.Trading212Sync.followHistoryKey)
+        XCTAssertTrue(CoreLogic.Trading212Sync.followsHistory(defaults))
     }
 
     @MainActor
@@ -281,7 +308,7 @@ final class InvestmentRefreshTests: XCTestCase {
         defer { CoreLogic.Trading212Sync.held = false }
 
         let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
-                                  now: t212Now)
+                                  followTrading212History: true, now: t212Now)
         XCTAssertEqual(outcome.notices, ["Trading 212's history isn't followed while it's being verified."])
         let asked = await fake.asked
         XCTAssertEqual(asked, ["summary", "positions"])
@@ -297,7 +324,8 @@ final class InvestmentRefreshTests: XCTestCase {
             dividends: ["": .failure(Trading212Error(status: 403, body: "", endpoint: .dividends))])
         let store = MemoryTrading212Cache()
 
-        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store, now: t212Now)
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: store,
+                                  followTrading212History: true, now: t212Now)
         XCTAssertEqual(outcome.updated, [account.id])
         XCTAssertEqual(outcome.failures, [])
         XCTAssertEqual(outcome.notices, [
@@ -319,7 +347,7 @@ final class InvestmentRefreshTests: XCTestCase {
         ])])
 
         let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
-                                  now: t212Now)
+                                  followTrading212History: true, now: t212Now)
         XCTAssertEqual(outcome.updated, [account.id])
         XCTAssertEqual(outcome.failures, [
             "Broker: Trading 212 orders not saved: activity in a USD wallet can't be followed from the API (it doesn't "

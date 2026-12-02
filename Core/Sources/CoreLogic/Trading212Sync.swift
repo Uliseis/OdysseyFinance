@@ -48,6 +48,14 @@ extension CoreLogic {
         // nothing from it before the check is read.
         @MainActor public static var held = false
 
+        // Per device and off until turned on in Settings → Trading 212, so the verify tool's check
+        // comes before the first sync saves anything.
+        public static let followHistoryKey = "trading212.followHistory"
+
+        public static func followsHistory(_ defaults: UserDefaults = .standard) -> Bool {
+            defaults.bool(forKey: followHistoryKey)
+        }
+
         // Only once the account's statements are imported: the API never starts a history of its own.
         @MainActor
         public static func follows(_ account: Account, in ctx: ModelContext) throws -> Bool {
