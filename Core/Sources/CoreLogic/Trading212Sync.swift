@@ -350,13 +350,15 @@ extension CoreLogic {
 
             // By key first (an event saved under the item's key or id, from an earlier run or a
             // statement whose ID is the API's reference), then by fingerprint against statement rows,
-            // whatever its time. What matches neither is new after the overlap and unmatched inside it.
+            // whatever its time. Once every item has had its match, what matched neither is unmatched
+            // where the statements cover it and new after them.
             func match(
                 _ candidates: [Candidate], kinds: Set<BrokerEventKind>, accountId: UUID, byId: [UUID: BrokerEvent],
                 overlapEnd: Date
             ) -> Match {
                 var result = Match()
                 var unclaimed = statementPrints(kinds)
+                var left: [Candidate] = []
                 for c in candidates {
                     if let existing = byKey[c.importKey] ?? byId[BrokerEvents.recordId(accountId: accountId, importKey: c.importKey)] {
                         if existing.kind == c.kind.rawValue, existing.amount == c.amount, existing.units == c.units {
@@ -364,10 +366,16 @@ extension CoreLogic {
                         } else {
                             result.changed.append(c.importKey)
                         }
-                    } else if let print = fingerprint(of: c), let left = unclaimed[print], left > 0 {
-                        unclaimed[print] = left - 1
+                    } else if let print = fingerprint(of: c), let count = unclaimed[print], count > 0 {
+                        unclaimed[print] = count - 1
                         result.byFingerprint += 1
-                    } else if Saved.inOverlap(c, end: overlapEnd) {
+                    } else {
+                        left.append(c)
+                    }
+                }
+                let unmatchedDividends = Set(unclaimed.filter { $0.value > 0 && $0.key.kind == .dividend }.map { DividendDay($0.key.key, $0.key.day) })
+                for c in left {
+                    if covered(c, end: overlapEnd, unmatchedDividends: unmatchedDividends) {
                         result.unmatched[c.kind, default: 0] += 1
                     } else {
                         result.fresh.append((c, key(of: c)))
@@ -376,10 +384,20 @@ extension CoreLogic {
                 return result
             }
 
-            // Up to the statements' last row. A dividend is matched by its UTC day and may be dated
-            // midnight, so only one paid on an earlier day is surely in them.
-            static func inOverlap(_ c: Candidate, end: Date) -> Bool {
-                c.kind == .dividend ? Funds.dayStart(c.occurredAt) < Funds.dayStart(end) : c.occurredAt <= end
+            struct DividendDay: Hashable {
+                let key: String?
+                let day: Date?
+                init(_ key: String?, _ day: Date?) { self.key = key; self.day = day }
+            }
+
+            // Whether the statements cover an item that matched nothing, so it can't be new: up to their
+            // last row. A dividend is matched by its UTC day and may be dated midnight, so one paid on an
+            // earlier day; on their last day, one whose stock still has a statement dividend that day
+            // left unmatched, since it may be that row with another amount.
+            func covered(_ c: Candidate, end: Date, unmatchedDividends: Set<DividendDay>) -> Bool {
+                guard c.kind == .dividend else { return c.occurredAt <= end }
+                let day = Funds.dayStart(c.occurredAt), last = Funds.dayStart(end)
+                return day < last || (day == last && unmatchedDividends.contains(DividendDay(key(of: c), day)))
             }
         }
 

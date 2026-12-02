@@ -198,14 +198,21 @@ extension CoreLogic.Trading212Sync {
             guard let i = unclaimed.firstIndex(where: { $0.0 == print }) else { return nil }
             return unclaimed.remove(at: i).1
         }
-        // As the sync does: a fingerprint whatever the time, then the overlap decides.
-        var unmatched: [Candidate] = []
+        // As the sync does: a fingerprint whatever the time, then what the statements cover decides.
+        var notMatched: [Candidate] = []
         for c in pending {
             if let print = saved.fingerprint(of: c), let key = claim(print) {
                 claimed.insert(key)
                 matched.insert(c.importKey)
                 report.matchedByFingerprint += 1
-            } else if Saved.inOverlap(c, end: end) {
+            } else {
+                notMatched.append(c)
+            }
+        }
+        let unmatchedDividends = Set(unclaimed.filter { $0.0.kind == .dividend }.map { Saved.DividendDay($0.0.key, $0.0.day) })
+        var unmatched: [Candidate] = []
+        for c in notMatched {
+            if saved.covered(c, end: end, unmatchedDividends: unmatchedDividends) {
                 unmatched.append(c)
             } else if c.currency == eur {
                 report.newerThanStatements += 1
