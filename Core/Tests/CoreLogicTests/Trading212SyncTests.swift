@@ -401,6 +401,62 @@ final class Trading212SyncTests: XCTestCase {
         XCTAssertEqual(try apiEvents(ctx).map(\.importKey), ["t212:v1:tx-2"])
     }
 
+    // A statement keys an ADR fee to its ticker and times it seconds after the API's FEE, which has no instrument
+    // (D26): the same charge within a minute, each row claimed once.
+    private func addStatementFee(_ ctx: ModelContext, _ account: Account, _ when: String, amount: String = "-0.10") throws {
+        let key = "t212:v1:fee:\(when.dropLast()):ZZB:1:EUR\(amount)#1"
+        ctx.insert(BrokerEvent(
+            id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: key), account: account, kind: "fee",
+            occurredAt: F.at(when), instrumentKey: "ZZB", ticker: "ZZB", isin: F.isinB, units: 1, amount: F.d(amount),
+            currency: "EUR", amountEur: F.d(amount), source: "statement", importKey: key))
+        try ctx.save()
+    }
+
+    func test_anADRFeeTheAPIReportsSecondsBeforeItsStatementRow_isThatRow() async throws {
+        let fake = FakeTrading212(transactions: ["": F.page([
+            F.transaction("fee-1", "2030-01-20T12:00:03Z", type: "FEE", amount: "-0.10")])])
+        let (ctx, account) = try setUp(fake)
+        try addStatementFee(ctx, account, "2030-01-20T12:00:15Z")
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertNil(outcome.endpoint(.transactions)?.refused)
+        XCTAssertEqual(outcome.endpoint(.transactions)?.alreadySaved, 1)
+        XCTAssertTrue(try apiEvents(ctx).isEmpty)
+    }
+
+    // Two equal fees close together are two rows, each claimed once; a third fee the statements don't hold is unmatched.
+    func test_equalADRFeesCloseTogether_eachClaimOneRow() async throws {
+        func transactions(_ times: [String]) async throws -> Sync.EndpointOutcome? {
+            let fake = FakeTrading212(transactions: ["": F.page(times.enumerated().map { i, when in
+                F.transaction("fee-\(i)", when, type: "FEE", amount: "-0.10")
+            })])
+            let (ctx, account) = try setUp(fake)
+            try addStatementFee(ctx, account, "2030-01-20T12:00:15Z")
+            try addStatementFee(ctx, account, "2030-01-20T12:00:45Z")
+            var cache = CoreLogic.Trading212Cache()
+            return await run(fake, account, ctx, cache: &cache).endpoint(.transactions)
+        }
+        let two = try await transactions(["2030-01-20T12:00:30Z", "2030-01-20T12:00:03Z"])
+        XCTAssertNil(two?.refused)
+        XCTAssertEqual(two?.alreadySaved, 2)
+        let three = try await transactions(["2030-01-20T12:00:50Z", "2030-01-20T12:00:30Z", "2030-01-20T12:00:03Z"])
+        XCTAssertEqual(three?.refused, "1 fee at or before the statements' last row (21 Jan) match no row saved from them")
+    }
+
+    // More than a minute apart, or another amount, it's another charge.
+    func test_aFeeMoreThanAMinuteFromTheRowOrOfAnotherAmount_isntIt() async throws {
+        for (when, amount) in [("2030-01-20T11:59:14Z", "-0.10"), ("2030-01-20T12:00:03Z", "-0.11")] {
+            let fake = FakeTrading212(transactions: ["": F.page([F.transaction("fee-1", when, type: "FEE", amount: amount)])])
+            let (ctx, account) = try setUp(fake)
+            try addStatementFee(ctx, account, "2030-01-20T12:00:15Z")
+            var cache = CoreLogic.Trading212Cache()
+            let outcome = await run(fake, account, ctx, cache: &cache)
+            XCTAssertEqual(outcome.endpoint(.transactions)?.refused,
+                           "1 fee at or before the statements' last row (21 Jan) match no row saved from them", when)
+        }
+    }
+
     func test_anUnknownFillTypeOrAReturnOfCapital_isRefusedByName() async throws {
         let fake = FakeTrading212(
             orders: ["": F.page([F.fill("8000000003", "2030-01-25T15:00:00Z", type: "SPIN_OFF", units: "1", net: "0"),

@@ -506,6 +506,8 @@ extension CoreLogic {
                 // As the statement row whose ID names the fill.
                 var byStatementId = 0
                 var byFingerprint = 0
+                // Fees within a minute of a statement row with their amount (D26).
+                var byNearTime = 0
                 // Covered by the statements and matched by nothing.
                 var unmatched: [Candidate] = []
                 var changed: [String] = []
@@ -515,7 +517,7 @@ extension CoreLogic {
                 // Import keys of the statement rows of these kinds left unclaimed, by fingerprint.
                 var unclaimed: [BrokerEvents.Fingerprint: [String]] = [:]
 
-                var alreadySaved: Int { byKey + byStatementId + byFingerprint }
+                var alreadySaved: Int { byKey + byStatementId + byFingerprint + byNearTime }
                 var unmatchedKinds: [BrokerEventKind: Int] { unmatched.reduce(into: [:]) { $0[$1.kind, default: 0] += 1 } }
             }
 
@@ -523,9 +525,9 @@ extension CoreLogic {
             // whose ID is the API's reference), else, for a fill, the statement row whose ID names it, unless another
             // item claimed it. A statement and the API time a fill differently (a limit order's row when it was
             // placed), so the ID decides, never the time. Found by key with another kind, units or cash, it's
-            // changed. Then the rest by fingerprint against the statement rows left, whatever its time. Each
-            // statement row is claimed once. What matched nothing is unmatched where the statements cover it and
-            // new after them.
+            // changed. Then the rest by fingerprint against the statement rows left, whatever its time, and only then a
+            // fee within a minute of a fee row with its amount. Each statement row is claimed once. What matched
+            // nothing is unmatched where the statements cover it and new after them.
             func match(_ candidates: [Candidate], kinds: Set<BrokerEventKind>, accountId: UUID, byId: [UUID: BrokerEvent]) -> Match {
                 var result = Match()
                 var pool = statementPrints(kinds)
@@ -554,18 +556,32 @@ extension CoreLogic {
                         left.append(c)
                     }
                 }
-                var notMatched: [Candidate] = []
-                for c in left {
-                    let print = fingerprint(of: c)
-                    guard let key = pool[print]?.first else {
-                        notMatched.append(c)
-                        continue
-                    }
-                    pool[print]?.removeFirst()
+                func claim(_ print: BrokerEvents.Fingerprint, for c: Candidate) {
+                    let key = pool[print]!.removeFirst()
                     if pool[print]?.isEmpty == true { pool[print] = nil }
                     result.claimed.insert(key)
                     result.matched.insert(c.importKey)
+                }
+                var notExact: [Candidate] = []
+                for c in left {
+                    let print = fingerprint(of: c)
+                    guard pool[print] != nil else {
+                        notExact.append(c)
+                        continue
+                    }
+                    claim(print, for: c)
                     result.byFingerprint += 1
+                }
+                // An ADR fee the API times seconds before its row, once every exact match is made (D26).
+                var notMatched: [Candidate] = []
+                for c in notExact.sorted(by: { $0.occurredAt < $1.occurredAt }) {
+                    let near = pool.keys.filter { BrokerEvents.sameFee($0, amount: c.amount, currency: c.currency, at: c.occurredAt) }
+                    guard c.kind == .fee, let print = near.min(by: { $0.second! < $1.second! }) else {
+                        notMatched.append(c)
+                        continue
+                    }
+                    claim(print, for: c)
+                    result.byNearTime += 1
                 }
                 result.unclaimed = pool
                 let end = statementEnd ?? .distantPast

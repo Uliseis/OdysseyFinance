@@ -300,7 +300,7 @@ extension CoreLogic {
                 .union(apiFills.values.map(\.id))
             var unclaimedAPI = saved.filter { $0.source == apiSource && !claimedByKey.contains($0.id) }
                 .compactMap { e in Fingerprint(e).map { (print: $0, event: e) } }
-            let toInsert = fresh.filter { row in
+            let notExact = fresh.filter { row in
                 let print = Fingerprint(kind: row.kind, instrumentKey: instruments.key(for: row), units: row.units,
                                         amount: row.amount, currency: row.currency, counterAmount: row.counterAmount,
                                         counterCurrency: row.counterCurrency, fee: row.fee, at: row.occurredAt)
@@ -308,6 +308,16 @@ extension CoreLogic {
                 unclaimedAPI.remove(at: i)
                 return false
             }
+            var nearFees = Set<String>()
+            for row in notExact.filter({ $0.kind == .fee }).sorted(by: { $0.occurredAt < $1.occurredAt }) {
+                let near = unclaimedAPI.indices.filter {
+                    sameFee(unclaimedAPI[$0].print, amount: row.amount, currency: row.currency, at: row.occurredAt)
+                }
+                guard let i = near.min(by: { unclaimedAPI[$0].event.occurredAt < unclaimedAPI[$1].event.occurredAt }) else { continue }
+                unclaimedAPI.remove(at: i)
+                nearFees.insert(row.importKey)
+            }
+            let toInsert = notExact.filter { !nearFees.contains($0.importKey) }
             let insertedKeys = Set(toInsert.map(\.importKey))
             // An API event of a new row's kind left unmatched where the row's statement covers it (its UTC day
             // for a dividend, else that file's span from its first new row to its last row) could be that row
@@ -449,6 +459,16 @@ extension CoreLogic {
                 self.init(kind: kind, instrumentKey: e.instrumentKey, units: e.units, amount: e.amount, currency: e.currency,
                           counterAmount: e.counterAmount, counterCurrency: e.counterCurrency, fee: e.fee, at: e.occurredAt)
             }
+        }
+
+        // A statement keys an ADR fee to its ticker and times it seconds after the API's FEE, which has no instrument
+        // (D26): a fee is the same charge as a print of the other source's with its amount and currency within a
+        // minute, matched only after every exact match, each claimed once, earliest first.
+        static let feeSlack: TimeInterval = 60
+
+        static func sameFee(_ print: Fingerprint, amount: Decimal, currency: String, at: Date) -> Bool {
+            print.kind == .fee && print.amount == amount && print.currency == currency
+                && print.second.map { abs($0.timeIntervalSince(at)) <= feeSlack } == true
         }
 
         // The same event whoever reported it, once a key or a statement's ID pairs them: its kind and units, its
