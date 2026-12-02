@@ -44,12 +44,14 @@ struct RecordValuationView: View {
     private var latest: PortfolioValuation? { history.first }
 
     private var market: Decimal? { CoreLogic.Transactions.parseAmount(marketText) }
-    private var cash: Decimal? { optionalAmount(cashText) }
+    // Not parseAmount: zero cash (everything invested) is a reading, where blank means unknown.
+    private var cash: Decimal? { CoreLogic.Transactions.parseNonNegativeAmount(cashText) }
+    private var cashIsInvalid: Bool { isInvalid(cashText, cash) }
     // Not parseAmount: an opening of zero (nothing in it before that date) is a real figure,
     // and reading it as blank cleared the opening and with it the cost basis.
     private var basis: Decimal? { CoreLogic.Transactions.parseNonNegativeAmount(basisText) }
     private var basisIsInvalid: Bool { isInvalid(basisText, basis) }
-    // Not optionalAmount: a holding has more than two decimals.
+    // Not a money parser: a holding has more than two decimals.
     private var quantity: Decimal? {
         quantityText.trimmingCharacters(in: .whitespaces).isEmpty
             ? nil : CoreLogic.Transactions.parseQuantity(quantityText)
@@ -58,11 +60,6 @@ struct RecordValuationView: View {
     // Not parseAmount: with everything invested the cash is zero, and that's a real anchor.
     private var brokerCash: Decimal? { CoreLogic.Transactions.parseNonNegativeAmount(brokerCashText) }
     private var brokerCashIsInvalid: Bool { isInvalid(brokerCashText, brokerCash) }
-
-    private func optionalAmount(_ text: String) -> Decimal? {
-        text.trimmingCharacters(in: .whitespaces).isEmpty
-            ? nil : CoreLogic.Transactions.parseAmount(text)
-    }
 
     private func isInvalid(_ text: String, _ parsed: Decimal?) -> Bool {
         !text.trimmingCharacters(in: .whitespaces).isEmpty && parsed == nil
@@ -112,6 +109,7 @@ struct RecordValuationView: View {
                     .multilineTextAlignment(.trailing)
                     .font(.readout(.body, weight: .regular))
                     .keyboardType(.decimalPad)
+                    .foregroundStyle(cashIsInvalid ? Color.negativeAmount : Color.primary)
             }
             DatePicker("As of", selection: $asOf, displayedComponents: .date)
             if let m = metrics, m.contributionsSinceValueEur != 0 {
@@ -335,6 +333,10 @@ struct RecordValuationView: View {
     }
 
     private func save() {
+        if market != nil && cashIsInvalid {
+            saveError = "Enter the cash as an amount, like 250,00, or 0 if it's all invested."
+            return
+        }
         if basisIsInvalid {
             saveError = "Enter what was already in as an amount, like 250,00, or 0 if it held nothing."
             return
