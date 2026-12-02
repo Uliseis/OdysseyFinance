@@ -210,6 +210,24 @@ final class Trading212SyncTests: XCTestCase {
         XCTAssertEqual(try apiEvents(ctx).map(\.importKey), ["t212:v1:div:div-7"])
     }
 
+    // Clocks can differ by a second: an unmatched item up to two seconds after the statements' last row
+    // (21 January 03:00:00) is refused rather than saved.
+    func test_anUnmatchedItemUpToTwoSecondsAfterTheStatements_isRefused() async throws {
+        func outcome(at time: String) async throws -> Sync.EndpointOutcome? {
+            let fake = FakeTrading212(transactions: ["": F.page([
+                F.transaction("tx-7", time, type: "INTEREST_ON_FREE_CASH", amount: "0.05")])])
+            let (ctx, account) = try setUp(fake)
+            var cache = CoreLogic.Trading212Cache()
+            return await run(fake, account, ctx, cache: &cache).endpoint(.transactions)
+        }
+        let close = try await outcome(at: "2030-01-21T03:00:02Z")
+        XCTAssertEqual(close?.refused,
+                       "1 interest payment at or before the statements' last row (21 Jan) match no row saved from them")
+        let past = try await outcome(at: "2030-01-21T03:00:03Z")
+        XCTAssertNil(past?.refused)
+        XCTAssertEqual(past?.inserted, 1)
+    }
+
     func test_aUSDWalletItem_isRefusedWithTheImportAStatementMessage() async throws {
         let fake = FakeTrading212(
             orders: ["": F.page([F.fill("8000000002", "2030-01-25T15:00:00Z", units: "1", net: "-50", wallet: "USD")])],

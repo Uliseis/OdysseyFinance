@@ -391,11 +391,11 @@ extension CoreLogic {
             }
 
             // Whether the statements cover an item that matched nothing, so it can't be new: up to their
-            // last row. A dividend is matched by its UTC day and may be dated midnight, so one paid on an
+            // last row and the clock slack after it. A dividend is matched by its UTC day and may be dated midnight, so one paid on an
             // earlier day; on their last day, one whose stock still has a statement dividend that day
             // left unmatched, since it may be that row with another amount.
             func covered(_ c: Candidate, end: Date, unmatchedDividends: Set<DividendDay>) -> Bool {
-                guard c.kind == .dividend else { return c.occurredAt <= end }
+                guard c.kind == .dividend else { return c.occurredAt <= end.addingTimeInterval(BrokerEvents.clockSlack) }
                 let day = Funds.dayStart(c.occurredAt), last = Funds.dayStart(end)
                 return day < last || (day == last && unmatchedDividends.contains(DividendDay(key(of: c), day)))
             }
