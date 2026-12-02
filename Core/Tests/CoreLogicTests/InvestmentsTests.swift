@@ -498,6 +498,29 @@ final class InvestmentsTests: XCTestCase {
         XCTAssertEqual((m.latestCashEur ?? 0) + (m.latestPositionsEur ?? 0), m.valueEur)
     }
 
+    // Zero cash is a reading (everything invested), not a missing one: money arriving after it
+    // waits as cash rather than counting as positions.
+    func testZeroCashIsKnownSoLaterMoneyIsCash() throws {
+        let ctx = try S.makeContext()
+        let space = S.makeSpace(ctx)
+        let invGroup = makeGroup(ctx, name: "Invest", kind: .investment)
+        let acc = Account(
+            group: invGroup, space: space, externalId: "x",
+            type: .broker, institution: "T", name: "T", currency: "EUR")
+        ctx.insert(acc)
+        _ = try I.recordValuation(
+            account: acc, marketValueEur: 2_000, cashValueEur: 0, asOf: day(2026, 1, 1), in: ctx)
+        let g = TransferGroup(pairedAt: .now); ctx.insert(g)
+        _ = S.makeTx(
+            ctx, account: acc, amount: 300, amountEur: 300, direction: .credit,
+            bookedAt: day(2026, 2, 1), isTransfer: true, transferGroup: g)
+        try ctx.save()
+
+        let m = try XCTUnwrap(try I.loadMetrics(for: [acc], in: ctx)[acc.id])
+        XCTAssertEqual(m.latestCashEur, 300)
+        XCTAssertEqual(m.latestPositionsEur, 2_000)
+    }
+
     func testOpeningDateIsPinnedToStartOfDaySoResavingCantMoveCostBasis() throws {
         let ctx = try S.makeContext()
         let space = S.makeSpace(ctx)
