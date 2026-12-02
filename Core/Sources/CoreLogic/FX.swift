@@ -181,6 +181,25 @@ public enum FX {
         utcCalendar.startOfDay(for: date)
     }
 
+    // A date picker's day, as the UTC day an anchor is pinned to, and back. Just after local
+    // midnight the picker's instant still falls on the previous UTC day, and west of UTC a
+    // stored UTC midnight shows as the day before.
+    public static func utcDay(ofLocal date: Date, in timeZone: TimeZone = .current) -> Date {
+        gregorian(.gmt).date(from: gregorian(timeZone).dateComponents([.year, .month, .day], from: date))!
+    }
+
+    public static func localDay(ofUTC day: Date, in timeZone: TimeZone = .current) -> Date {
+        gregorian(timeZone).date(from: gregorian(.gmt).dateComponents([.year, .month, .day], from: day))!
+    }
+
+    // Both sides Gregorian: Calendar.current can be Japanese or Buddhist, whose year means
+    // another one in the UTC calendar.
+    private static func gregorian(_ timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
     public static func isoDayToDate(_ s: String) -> Date? {
         let parts = s.split(separator: "-")
         guard parts.count == 3,

@@ -285,7 +285,7 @@ struct RecordValuationView: View {
         loaded = true
         if let opening = account.costBasisOpeningEur {
             basisText = Money.plainAmountText(opening)
-            basisAt = account.costBasisOpeningAt ?? .now
+            basisAt = account.costBasisOpeningAt.map { FX.localDay(ofUTC: $0) } ?? .now
         }
         if let live = account.liveValueSource {
             if live == CoreLogic.InvestmentRefresh.trading212Source {
@@ -300,7 +300,7 @@ struct RecordValuationView: View {
         if let qty = account.assetQuantity { quantityText = decimalField(qty) }
         if let cash = account.brokerCashAnchorEur {
             brokerCashText = Money.plainAmountText(cash)
-            brokerCashAt = account.brokerCashAnchorAt.map(localDay(ofUTC:)) ?? .now
+            brokerCashAt = account.brokerCashAnchorAt.map { FX.localDay(ofUTC: $0) } ?? .now
         }
     }
 
@@ -346,8 +346,9 @@ struct RecordValuationView: View {
             return
         }
         do {
+            // Both anchors are pinned to a UTC day, and the day picked is the one meant.
             try CoreLogic.Investments.setCostBasisOpening(
-                account, amountEur: basis, at: basisAt, in: ctx)
+                account, amountEur: basis, at: FX.utcDay(ofLocal: basisAt), in: ctx)
             let liveSource: String? = switch source {
             case .manual: nil
             case .trading212: CoreLogic.InvestmentRefresh.trading212Source
@@ -359,7 +360,7 @@ struct RecordValuationView: View {
                 account, source: liveSource, quantity: source == .crypto ? quantity : nil, in: ctx)
             if source == .funds {
                 try CoreLogic.FundTrades.setBrokerCashAnchor(
-                    account, amountEur: brokerCash, at: utcDay(ofLocal: brokerCashAt), in: ctx)
+                    account, amountEur: brokerCash, at: FX.utcDay(ofLocal: brokerCashAt), in: ctx)
             }
             if let market {
                 try CoreLogic.Investments.recordValuation(
@@ -370,24 +371,6 @@ struct RecordValuationView: View {
         } catch {
             saveError = "The changes weren’t saved."
         }
-    }
-
-    // The anchor is pinned to a UTC day, and the day picked is the one meant: just after local
-    // midnight the picker's instant still falls on the previous UTC day.
-    private func utcDay(ofLocal date: Date) -> Date {
-        Self.gregorian(.gmt).date(from: Self.gregorian(.current).dateComponents([.year, .month, .day], from: date))!
-    }
-
-    private func localDay(ofUTC day: Date) -> Date {
-        Self.gregorian(.current).date(from: Self.gregorian(.gmt).dateComponents([.year, .month, .day], from: day))!
-    }
-
-    // Both sides Gregorian: Calendar.current can be Japanese or Buddhist, whose year means
-    // another one in the UTC calendar.
-    private static func gregorian(_ timeZone: TimeZone) -> Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        return calendar
     }
 
     // The picker is date-only; a valuation dated D must include every leg booked on D,

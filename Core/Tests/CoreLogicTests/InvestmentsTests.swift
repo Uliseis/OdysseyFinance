@@ -608,6 +608,36 @@ final class InvestmentsTests: XCTestCase {
         XCTAssertNotEqual(acc.updatedAt, clock)
     }
 
+    // What the valuation screen does with its date picker: the stored UTC day is shown as that
+    // calendar day locally, and the local day picked is stored as that UTC day.
+    func testOpeningDayPickedLocallyIsStoredAsThatUTCDayAndRoundTripsUnchanged() throws {
+        let ctx = try S.makeContext()
+        let space = S.makeSpace(ctx)
+        let invGroup = makeGroup(ctx, name: "Invest", kind: .investment)
+        let acc = Account(
+            group: invGroup, space: space, externalId: "x",
+            type: .broker, institution: "T", name: "T", currency: "EUR")
+        ctx.insert(acc)
+        try ctx.save()
+        let madrid = TimeZone(identifier: "Europe/Madrid")!
+        var madridCal = Calendar(identifier: .gregorian)
+        madridCal.timeZone = madrid
+        let pickedAt = madridCal.date(from: DateComponents(year: 2030, month: 3, day: 10, hour: 0, minute: 30))!
+
+        try I.setCostBasisOpening(acc, amountEur: 0, at: FX.utcDay(ofLocal: pickedAt, in: madrid), in: ctx)
+        XCTAssertEqual(acc.costBasisOpeningAt, FX.isoDayToDate("2030-03-10"), "the day picked, not the UTC day before")
+
+        let clock = Date(timeIntervalSince1970: 1_000)
+        acc.updatedAt = clock
+        try ctx.save()
+        for zone in [madrid, TimeZone(identifier: "America/Los_Angeles")!] {
+            let shown = FX.localDay(ofUTC: try XCTUnwrap(acc.costBasisOpeningAt), in: zone)
+            try I.setCostBasisOpening(acc, amountEur: 0, at: FX.utcDay(ofLocal: shown, in: zone), in: ctx)
+        }
+        XCTAssertEqual(acc.costBasisOpeningAt, FX.isoDayToDate("2030-03-10"))
+        XCTAssertEqual(acc.updatedAt, clock, "loading and saving untouched writes nothing")
+    }
+
     func testInflowTaggedAsIncomeIsStillCapital() throws {
         let ctx = try S.makeContext()
         let (acc, income) = try makeYieldingAsset(ctx)
