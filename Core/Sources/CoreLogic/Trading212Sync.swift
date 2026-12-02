@@ -16,7 +16,7 @@ extension CoreLogic {
         public struct EndpointOutcome: Equatable, Sendable {
             public let endpoint: Trading212Endpoint
             public var inserted = 0
-            // Matched to a saved event, by key or fingerprint.
+            // Matched to a saved event: by key, as the statement row whose ID names it, or by fingerprint.
             public var alreadySaved = 0
             // Transfers saved as deposits or withdrawals; the account is the only one at Trading 212,
             // but one is worth checking.
@@ -265,9 +265,8 @@ extension CoreLogic {
             var currency = eur
             let importKey: String
             var transfer = false
-            // The keys a statement saves this item's row under, with each form's name: a fill's row is keyed by
-            // Trading 212's ID, "EOF" and the fill's id (or its order's).
-            var statementKeys: [(form: String, key: String)] = []
+            // The key a statement saves a fill's row under: Trading 212's ID is "EOF" and the fill's id (D25).
+            var statementKey: String?
         }
 
         enum Refusal: Hashable {
@@ -299,8 +298,7 @@ extension CoreLogic {
             return .event(Candidate(
                 kind: kind, occurredAt: second(f.filledAt), apiTicker: f.instrument.ticker, isin: f.instrument.isin,
                 name: f.instrument.name, units: abs(f.quantity), amount: amount, currency: trade ? f.walletCurrency : eur,
-                importKey: "t212:v1:fill:\(f.id)",
-                statementKeys: [("EOF<fill id>", "t212:v1:EOF\(f.id)")] + (f.orderId.map { [("EOF<order id>", "t212:v1:EOF\($0)")] } ?? [])))
+                importKey: "t212:v1:fill:\(f.id)", statementKey: "t212:v1:EOF\(f.id)"))
         }
 
         static func map(_ d: Trading212Dividend) -> Mapped {
@@ -383,8 +381,8 @@ extension CoreLogic {
             struct Match {
                 var fresh: [(Candidate, String?)] = []
                 var byKey = 0
-                // By a statement's key form, by form.
-                var byStatementKeyForm: [String: Int] = [:]
+                // As the statement row whose ID names the fill.
+                var byStatementId = 0
                 var byFingerprint = 0
                 // Covered by the statements and matched by nothing.
                 var unmatched: [Candidate] = []
@@ -395,12 +393,12 @@ extension CoreLogic {
                 // Import keys of the statement rows of these kinds left unclaimed, by fingerprint.
                 var unclaimed: [BrokerEvents.Fingerprint: [String]] = [:]
 
-                var alreadySaved: Int { byKey + byStatementKeyForm.values.reduce(0, +) + byFingerprint }
+                var alreadySaved: Int { byKey + byStatementId + byFingerprint }
                 var unmatchedKinds: [BrokerEventKind: Int] { unmatched.reduce(into: [:]) { $0[$1.kind, default: 0] += 1 } }
             }
 
             // First by key, for every item: an event saved under its key or id (from an earlier run, or a statement
-            // whose ID is the API's reference), else the statement row its statement key form names, unless another
+            // whose ID is the API's reference), else, for a fill, the statement row whose ID names it, unless another
             // item claimed it. A statement and the API time a fill differently (a limit order's row when it was
             // placed), so the ID decides, never the time. Found by key with another kind, units or cash, it's
             // changed. Then the rest by fingerprint against the statement rows left, whatever its time. Each
@@ -415,7 +413,7 @@ extension CoreLogic {
                         pool[print]?.removeAll { $0 == e.importKey }
                         if pool[print]?.isEmpty == true { pool[print] = nil }
                     }
-                    guard Self.same(e, c) else {
+                    guard BrokerEvents.same(e, kind: c.kind, units: c.units, amount: c.amount) else {
                         result.changed.append(c.importKey)
                         return false
                     }
@@ -426,8 +424,9 @@ extension CoreLogic {
                 for c in candidates {
                     if let e = byKey[c.importKey] ?? byId[BrokerEvents.recordId(accountId: accountId, importKey: c.importKey)] {
                         if found(c, as: e) { result.byKey += 1 }
-                    } else if let (form, row) = statementRow(of: c, claimed: result.claimed) {
-                        if found(c, as: row) { result.byStatementKeyForm[form, default: 0] += 1 }
+                    } else if let key = c.statementKey, let row = byKey[key], row.source == BrokerEvents.statementSource,
+                              !result.claimed.contains(key) {
+                        if found(c, as: row) { result.byStatementId += 1 }
                     } else {
                         left.append(c)
                     }
@@ -455,21 +454,6 @@ extension CoreLogic {
                     }
                 }
                 return result
-            }
-
-            // The statement row one of the item's statement key forms names, first form first, unless claimed.
-            private func statementRow(of c: Candidate, claimed: Set<String>) -> (form: String, event: BrokerEvent)? {
-                for (form, key) in c.statementKeys {
-                    if let e = byKey[key], e.source == BrokerEvents.statementSource, !claimed.contains(key) { return (form, e) }
-                }
-                return nil
-            }
-
-            // A split leg moves no cash (the import saves it with none, whatever market value the statement prints
-            // in Total), so only its kind and units are compared.
-            static func same(_ e: BrokerEvent, _ c: Candidate) -> Bool {
-                e.kind == c.kind.rawValue && e.units == c.units
-                    && (c.kind == .splitClose || c.kind == .splitOpen || e.amount == c.amount)
             }
 
             struct DividendDay: Hashable {

@@ -21,6 +21,9 @@ extension CoreLogic.Trading212Sync {
             public var matchedByKey = 0
             // Matched only through a statement's key form, by form.
             public var matchedByStatementKeyForm: [String: Int] = [:]
+            // Items whose order's id read as a statement ID ("EOF<order id>") names a statement row; the sync never
+            // matches by it.
+            public var orderIdFormRows = 0
             public var matchedByFingerprint = 0
             // Found under their key or a statement's key form with another kind, units or cash.
             public var changed = 0
@@ -129,20 +132,21 @@ extension CoreLogic.Trading212Sync {
         let byId = Dictionary(try ctx.fetch(FetchDescriptor<BrokerEvent>()).map { ($0.id, $0) }) { first, _ in first }
         let orders = await walk { try await source.orders(nextPagePath: $0) }
         let fills = matchForVerify(
-            .orders, orders, saved: saved, byId: byId, map: map, date: \.filledAt, type: \.type, accountId: accountId, now: now)
+            .orders, orders, saved: saved, byId: byId, map: map, date: \.filledAt, type: \.type,
+            orderIdKey: { $0.orderId.map { "t212:v1:EOF\($0)" } }, accountId: accountId, now: now)
         report.orders = fills.endpoint
         report.splitsReproduced = fills.splits
         try dryRun(.orders, orders, date: \.filledAt, map: map, saved: saved, accountId: accountId, in: ctx, into: &report.orders)
         let dividends = await walk { try await source.dividends(nextPagePath: $0) }
         report.dividends = matchForVerify(
-            .dividends, dividends, saved: saved, byId: byId, map: map, date: \.paidOn, type: \.type, accountId: accountId,
-            now: now).endpoint
+            .dividends, dividends, saved: saved, byId: byId, map: map, date: \.paidOn, type: \.type, orderIdKey: { _ in nil },
+            accountId: accountId, now: now).endpoint
         try dryRun(.dividends, dividends, date: \.paidOn, map: map, saved: saved, accountId: accountId, in: ctx,
                    into: &report.dividends)
         let transactions = await walk { try await source.transactions(nextPagePath: $0) }
         report.transactions = matchForVerify(
             .transactions, transactions, saved: saved, byId: byId, map: map, date: \.dateTime, type: { $0.type },
-            accountId: accountId, now: now).endpoint
+            orderIdKey: { _ in nil }, accountId: accountId, now: now).endpoint
         try dryRun(.transactions, transactions, date: \.dateTime, map: map, saved: saved, accountId: accountId, in: ctx,
                    into: &report.transactions)
         return report
@@ -174,12 +178,12 @@ extension CoreLogic.Trading212Sync {
         var problem: String?
     }
 
-    // The sync's matching (Saved.match) over every item the walk read: by key, then by a statement's key form, then
-    // by fingerprint for the rest, each statement row claimed once. Items after the statements' last row that match
-    // nothing are only counted.
+    // The sync's matching (Saved.match) over every item the walk read: by key, then as the statement row whose ID
+    // names a fill, then by fingerprint for the rest, each statement row claimed once. Items after the statements'
+    // last row that match nothing are only counted.
     private static func matchForVerify<Item>(
         _ endpoint: Trading212Endpoint, _ walk: Walk<Item>, saved: Saved, byId: [UUID: BrokerEvent], map: (Item) -> Mapped,
-        date: (Item) -> Date, type: (Item) -> String?, accountId: UUID, now: Date
+        date: (Item) -> Date, type: (Item) -> String?, orderIdKey: (Item) -> String?, accountId: UUID, now: Date
     ) -> (endpoint: VerifyReport.Endpoint, splits: Bool?) {
         var report = VerifyReport.Endpoint()
         report.pages = walk.pages
@@ -213,11 +217,15 @@ extension CoreLogic.Trading212Sync {
                 report.refused += 1
                 continue
             }
-            if seen.insert(c.importKey).inserted { candidates.append(c) }
+            guard seen.insert(c.importKey).inserted else { continue }
+            candidates.append(c)
+            if let key = orderIdKey(item), saved.byKey[key]?.source == CoreLogic.BrokerEvents.statementSource {
+                report.orderIdFormRows += 1
+            }
         }
         let match = saved.match(candidates, kinds: endpoint.kinds, accountId: accountId, byId: byId)
         report.matchedByKey = match.byKey
-        report.matchedByStatementKeyForm = match.byStatementKeyForm
+        if match.byStatementId > 0 { report.matchedByStatementKeyForm = ["EOF<fill id>": match.byStatementId] }
         report.matchedByFingerprint = match.byFingerprint
         report.changed = match.changed.count
         for (c, _) in match.fresh {
