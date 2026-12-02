@@ -183,6 +183,19 @@ final class Trading212ReconciliationTests: XCTestCase {
         XCTAssertEqual(b.notExplainedEur, 0)
         XCTAssertEqual(b.failing, [.readings])
         XCTAssertTrue(b.addsUp, "the readings check is a diagnostic")
+        XCTAssertFalse(b.valueIsSummaryTotal)
+    }
+
+    // Positions and cash far off the summary's total: the refresh records the total, so the value
+    // check is the readings check and the gap isn't explained.
+    func test_aValueRecordedAsTheSummaryTotal_isNamedAsSuch() throws {
+        let b = try breakdown(reading: reading(total: "1042.18"), pnl: "142.18")
+        XCTAssertEqual(b.valueCheckEur, d("60.00"))
+        XCTAssertEqual(b.readingsCheckEur, d("60.00"))
+        XCTAssertEqual(b.notExplainedEur, d("60.00"))
+        XCTAssertTrue(b.valueIsSummaryTotal)
+        XCTAssertFalse(try breakdown(pnl: "84.68").valueIsSummaryTotal, "a value from another reading")
+        XCTAssertFalse(try breakdown().valueIsSummaryTotal)
     }
 
     func test_aStockTheReadingDoesntList_countsAtNothing_andTheUnitsCheckNamesIt() throws {

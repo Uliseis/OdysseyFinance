@@ -113,6 +113,12 @@ extension CoreLogic {
             // Everything explained and paid in as the app has it. The readings and units checks are
             // diagnostics: they can fail while the P&L still adds up.
             public var addsUp: Bool { notExplainedEur == 0 && paidInEur == 0 }
+
+            // The refresh recorded the summary's total because the positions and cash missed it by
+            // too much, so the value check is exactly the readings check.
+            public var valueIsSummaryTotal: Bool {
+                mode == .reading && valueCheckEur != 0 && readingsCheckEur == valueCheckEur
+            }
         }
 
         public enum Problem: Error, Equatable, CustomStringConvertible {
