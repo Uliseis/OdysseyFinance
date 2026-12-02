@@ -43,8 +43,10 @@ struct RecordValuationView: View {
     }
     private var latest: PortfolioValuation? { history.first }
 
-    private var market: Decimal? { CoreLogic.Transactions.parseAmount(marketText) }
-    // Not parseAmount: zero cash (everything invested) is a reading, where blank means unknown.
+    // Not parseAmount, here and for cash: a value of zero is a reading (an asset written off),
+    // and zero cash is one too (everything invested); blank means no reading, or cash unknown.
+    private var market: Decimal? { CoreLogic.Transactions.parseNonNegativeAmount(marketText) }
+    private var marketIsInvalid: Bool { isInvalid(marketText, market) }
     private var cash: Decimal? { CoreLogic.Transactions.parseNonNegativeAmount(cashText) }
     private var cashIsInvalid: Bool { isInvalid(cashText, cash) }
     // Not parseAmount: an opening of zero (nothing in it before that date) is a real figure,
@@ -52,10 +54,8 @@ struct RecordValuationView: View {
     private var basis: Decimal? { CoreLogic.Transactions.parseNonNegativeAmount(basisText) }
     private var basisIsInvalid: Bool { isInvalid(basisText, basis) }
     // Not a money parser: a holding has more than two decimals.
-    private var quantity: Decimal? {
-        quantityText.trimmingCharacters(in: .whitespaces).isEmpty
-            ? nil : CoreLogic.Transactions.parseQuantity(quantityText)
-    }
+    private var quantity: Decimal? { CoreLogic.Transactions.parseQuantity(quantityText) }
+    private var quantityIsInvalid: Bool { isInvalid(quantityText, quantity) }
 
     // Not parseAmount: with everything invested the cash is zero, and that's a real anchor.
     private var brokerCash: Decimal? { CoreLogic.Transactions.parseNonNegativeAmount(brokerCashText) }
@@ -103,6 +103,7 @@ struct RecordValuationView: View {
                     .multilineTextAlignment(.trailing)
                     .font(.readout(.title3))
                     .keyboardType(.decimalPad)
+                    .foregroundStyle(marketIsInvalid ? Color.negativeAmount : Color.primary)
             }
             LabeledContent("Cash") {
                 TextField("Optional", text: $cashText)
@@ -221,6 +222,7 @@ struct RecordValuationView: View {
                         .multilineTextAlignment(.trailing)
                         .font(.readout(.body, weight: .regular))
                         .keyboardType(.decimalPad)
+                        .foregroundStyle(quantityIsInvalid ? Color.negativeAmount : Color.primary)
                 }
             }
             if source == .funds {
@@ -333,12 +335,20 @@ struct RecordValuationView: View {
     }
 
     private func save() {
+        if marketIsInvalid {
+            saveError = "Enter the market value as an amount, like 250,00, or 0 if it's worth nothing."
+            return
+        }
         if market != nil && cashIsInvalid {
             saveError = "Enter the cash as an amount, like 250,00, or 0 if it's all invested."
             return
         }
         if basisIsInvalid {
             saveError = "Enter what was already in as an amount, like 250,00, or 0 if it held nothing."
+            return
+        }
+        if source == .crypto && quantityIsInvalid {
+            saveError = "Enter the quantity held as a number above 0, like 0,5."
             return
         }
         if source == .funds && brokerCashIsInvalid {
