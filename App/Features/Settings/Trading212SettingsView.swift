@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreIntegrations
+import CoreLogic
 
 // Holds the Trading 212 API credentials so the broker's value refreshes itself. The key is
 // generated in the Trading 212 app and stored in the Keychain, never in the SwiftData store
@@ -10,6 +11,7 @@ struct Trading212SettingsView: View {
     @State private var stored = MarketKeychain().hasTrading212
     @State private var testResult: String?
     @State private var testing = false
+    @AppStorage(CoreLogic.Trading212Sync.followHistoryKey) private var followHistory = false
 
     private let keychain = MarketKeychain()
 
@@ -55,6 +57,12 @@ struct Trading212SettingsView: View {
                         stored = false
                         testResult = nil
                     }
+                }
+
+                Section {
+                    Toggle("Follow Trading 212 History", isOn: $followHistory)
+                } footer: {
+                    Text("Saves orders, dividends and cash movements from the API after the imported statements. Turn it on once the history check has passed.")
                 }
             }
 

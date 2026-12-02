@@ -83,8 +83,9 @@ extension CoreLogic.InvestmentRefresh {
         return run
     }
 
-    // The history follows only the account whose statements are imported (D23), once its value is
-    // saved. The scopes the key lacked stay in the cache for the account's page.
+    // The history follows only the account whose statements are imported, and only once it's turned
+    // on in Settings (D23), after its value is saved; `accounts` is empty when it's off. The scopes
+    // the key lacked stay in the cache for the account's page.
     @MainActor
     static func followTrading212(
         _ accounts: [Account], run: inout Trading212Run, in ctx: ModelContext, now: Date, outcome: inout Outcome
