@@ -923,9 +923,16 @@ extension CoreLogic {
                 do {
                     let rates = try await source.euroRates(currency: rateCurrency, since: since)
                     let days = Set(rates.map(\.day))
-                    let kept = (cache.forex[rateCurrency]?.rates ?? []).filter { !days.contains($0.day) } + rates
+                    let merged = ((cache.forex[rateCurrency]?.rates ?? []).filter { !days.contains($0.day) } + rates)
+                        .sorted { $0.day < $1.day }
+                    // Closes are never fetched again, so the rates reach back to the one the oldest close
+                    // in this currency is converted at, even past 400 days.
+                    let firstClose = cache.stocks.values
+                        .filter { FundPriceCache.rateCurrency(for: $0.currency) == rateCurrency }
+                        .flatMap { $0.closes.map(\.day) }.min()
+                    let keptFrom = firstClose.map { first in min(oldest, merged.last { $0.day <= first }?.day ?? first) } ?? oldest
                     cache.forex[rateCurrency] = FundPriceCache.ForexEntry(
-                        rates: kept.filter { $0.day >= oldest }.sorted { $0.day < $1.day }, fetchedDay: today)
+                        rates: merged.filter { $0.day >= keptFrom }, fetchedDay: today)
                     save()
                 } catch {
                     return failed(error, notFound: "EODHD has no euro rates for \(rateCurrency)", rates: true)

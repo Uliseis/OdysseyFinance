@@ -182,6 +182,23 @@ final class StockPriceYearTests: XCTestCase {
         XCTAssertEqual(cache.cache.requestCount, 3)
     }
 
+    // A stock's closes are never fetched again, so rates past 400 days stay while it needs them.
+    func testRatesFetchedAgainForANewerStockKeepTheDaysAnOlderStocksClosesNeed() async throws {
+        _ = await loadStockYear(s)
+        let later = cal.date(byAdding: .day, value: 60, to: day(13))!
+        let lastClose = cal.date(byAdding: .day, value: -1, to: later)!
+        source.closes["ZZB.US"] = year(through: lastClose, base: d("23.5"), step: d("0.1"))
+        source.rates["USD"] = year(through: lastClose, base: d("1.0901"), step: d("0.0012"))
+
+        let outcome = await loadStockYear(t, at: later.addingTimeInterval(3600))
+
+        XCTAssertEqual(outcome, .fetched)
+        XCTAssertEqual(source.requests.suffix(1), ["rates USD"])
+        XCTAssertEqual(cache.cache.forex["USD"]?.rates.first, usdRates.first)
+        XCTAssertEqual(cache.cache.stockEurPrices(isin: s).map(\.date), closesOfS.map(\.day),
+                       "every close of the older stock still has a rate")
+    }
+
     func testEachRequestIsCountedAndSavedBeforeItGoesOut() async throws {
         let (store, s) = (cache!, self.s)
         var counted: [Int] = []
