@@ -19,13 +19,14 @@ extension CoreLogic.Trading212Sync {
             // Items the sync refuses: an action it doesn't model, or one after the statements in another wallet.
             public var refused = 0
             public var matchedByKey = 0
-            // Matched only through a statement's key form, by form.
+            // Matched only through the statement ID a fill's id names, under the one form "EOF<fill id>" (kept as a
+            // dictionary so earlier reports still read the same).
             public var matchedByStatementKeyForm: [String: Int] = [:]
             // Items whose order's id read as a statement ID ("EOF<order id>") names a statement row; the sync never
             // matches by it.
             public var orderIdFormRows = 0
             public var matchedByFingerprint = 0
-            // Found under their key or a statement's key form with another kind, units or cash.
+            // Found under their own key or the statement ID their fill id names, with another kind, units or cash.
             public var changed = 0
             // Up to the statements' last row and matched by nothing, by kind.
             public var unmatched: [String: Int] = [:]
@@ -176,7 +177,8 @@ extension CoreLogic.Trading212Sync {
             decided = try decide(endpoint, Array(walk.items[..<read]), date: date, map: map, saved: saved, accountId: accountId,
                                  in: ctx)
         } catch {
-            report.problem = report.problem ?? "the sync's decision couldn't be worked out: the saved events couldn't be read"
+            let why = "the sync's decision couldn't be worked out: the saved events couldn't be read"
+            report.problem = report.problem.map { "\($0); \(why)" } ?? why
             return
         }
         guard let decision = decided else { return }
