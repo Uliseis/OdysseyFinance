@@ -557,6 +557,52 @@ final class BrokerEventImportTests: XCTestCase {
         XCTAssertEqual(count(s, .fee)?.new, 1)
     }
 
+    // An ADR fee row as a statement prints it: keyed to its ticker, its charge the account-currency total.
+    private func adrFee(_ time: String, charge: String = "-0.10") -> S.Row {
+        ["Action": "ADR Fee", "time": time, "ISIN": S.isinB, "Ticker": "ZZB", "Name": "Example B Holdings",
+         "No. of shares": "1.0000000000", "Price / share": "0.12", "Currency (Price / share)": "USD", "Total": "-0.12",
+         "Currency (Total)": "USD", "accountTotal": charge]
+    }
+
+    // The API reports an ADR fee seconds before the statement row, with no instrument (D26): the row is that fee, so
+    // a statement after the sync is neither refused nor saves it twice.
+    func test_anADRFeeRow_isTheFeeTheAPISavedSecondsBefore() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .fee, "2030-01-21 12:00:03", amount: "-0.10", importKey: "t212:v1:fee-ref-1")
+        try ctx.save()
+        let s = try B.importStatements(csvs: [S.csv(S.newer, [S.deposit, adrFee("2030-01-21 12:00:15"), S.withdrawal])],
+                                       ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .fee)?.saved, 1)
+        XCTAssertEqual(count(s, .fee)?.new, 0)
+        XCTAssertEqual(try events(ctx).filter { $0.kind == "fee" }.map(\.importKey), ["t212:v1:fee-ref-1"])
+    }
+
+    func test_equalADRFeesCloseTogether_eachClaimOneAPIFee() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .fee, "2030-01-21 12:00:03", amount: "-0.10", importKey: "t212:v1:fee-ref-1")
+        apiEvent(ctx, account, .fee, "2030-01-21 12:00:30", amount: "-0.10", importKey: "t212:v1:fee-ref-2")
+        try ctx.save()
+        let rows = [S.deposit, adrFee("2030-01-21 12:00:15"), adrFee("2030-01-21 12:00:45"), S.withdrawal]
+        let s = try B.importStatements(csvs: [S.csv(S.newer, rows)], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .fee)?.saved, 2)
+        XCTAssertEqual(try events(ctx).filter { $0.kind == "fee" }.count, 2)
+    }
+
+    // A row that matches an API fee exactly takes it before any row only near it in time does.
+    func test_anExactFeeMatch_comesBeforeOneWithinAMinute() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .fee, "2030-01-21 12:00:30", amount: "-0.10", importKey: "t212:v1:fee-ref-1")
+        try ctx.save()
+        let rows = [S.deposit, adrFee("2030-01-21 12:00:00"), adrFee("2030-01-21 12:00:30"), S.withdrawal]
+        let s = try B.importStatements(csvs: [S.csv(S.newer, rows)], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .fee)?.saved, 1)
+        XCTAssertEqual(try events(ctx).filter { $0.kind == "fee" && $0.source == "statement" }.map(\.occurredAt),
+                       [Trading212CSV.parseTime("2030-01-21 12:00:00")!], "the 12:00:30 row is the API's fee")
+    }
+
     // A limit row is timed when the order was placed and the API's fill when it filled (D25): the row whose ID is
     // "EOF" and the fill's id is the event the sync saved, whether the statement ends before the fill or covers it.
     func test_aRowWhoseIDNamesAFillTheAPISaved_isThatFill_whereverTheStatementEnds() throws {

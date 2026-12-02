@@ -27,6 +27,9 @@ extension CoreLogic.Trading212Sync {
             // matches by it.
             public var orderIdFormRows = 0
             public var matchedByFingerprint = 0
+            // Fees matched to a statement fee row of their amount within a minute (an ADR fee the API times seconds
+            // before its row, D26).
+            public var matchedFeesWithinAMinute = 0
             // Found under their own key or the statement ID their fill id names, with another kind, units or cash.
             public var changed = 0
             // Up to the statements' last row and matched by nothing, by kind.
@@ -271,6 +274,7 @@ extension CoreLogic.Trading212Sync {
         report.matchedByKey = match.byKey
         if match.byStatementId > 0 { report.matchedByStatementKeyForm = ["EOF<fill id>": match.byStatementId] }
         report.matchedByFingerprint = match.byFingerprint
+        report.matchedFeesWithinAMinute = match.byNearTime
         report.changed = match.changed.count
         report.newerThanStatements = match.fresh.count
         report.newerInOtherWallets = match.fresh.filter { needsRate($0.0) }.count

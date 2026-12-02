@@ -220,8 +220,14 @@ final class Trading212VerificationTests: XCTestCase {
                 counterAmount: F.d(to), counterCurrency: "USD", fee: key.hasSuffix("1") ? F.d("-0.32") : 0, feeCurrency: "USD",
                 source: "statement", importKey: key))
         }
+        let feeKey = "t212:v1:fee:2030-02-01T12:00:15:ZZA:1:EUR-0.10#1"
+        ctx.insert(BrokerEvent(
+            id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: feeKey), account: account, kind: "fee",
+            occurredAt: F.at("2030-02-01T12:00:15Z"), instrumentKey: "ZZA", ticker: "ZZA", amount: F.d("-0.10"),
+            currency: "EUR", amountEur: F.d("-0.10"), source: "statement", importKey: feeKey))
         try ctx.save()
         let fake = FakeTrading212(transactions: ["": F.page([
+            F.transaction("fee-1", "2030-02-01T12:00:03Z", type: "FEE", amount: "-0.10"),
             F.transaction("cv-1f", "2030-02-01T09:00:00Z", type: "FEE", amount: "-0.32", currency: "USD"),
             F.transaction("CV00000001", "2030-02-01T09:00:00Z", type: "DEPOSIT", amount: "216.00", currency: "USD"),
             F.transaction("cv-1w", "2030-02-01T09:00:00Z", type: "WITHDRAW", amount: "-200.00"),
@@ -237,6 +243,7 @@ final class Trading212VerificationTests: XCTestCase {
         XCTAssertEqual(transactions.nearMisses, ["conversion": 1])
         XCTAssertEqual(transactions.referencesNamingStatementConversions, 1)
         XCTAssertEqual(transactions.refused, 0)
+        XCTAssertEqual(transactions.matchedFeesWithinAMinute, 1, "an ADR fee the API times seconds before its row")
         let json = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
         XCTAssertFalse(json.contains("CV0") || json.contains("cv-"), "counts only")
     }
