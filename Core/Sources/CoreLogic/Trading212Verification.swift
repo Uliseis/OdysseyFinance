@@ -262,15 +262,16 @@ extension CoreLogic.Trading212Sync {
         let end = saved.statementEnd ?? .distantPast
 
         var candidates: [Candidate] = []
+        var unpaired: [Unpaired] = []
         var seen = Set<String>()
         for mapped in map(walk.items) {
-            guard case .event(let c) = mapped else {
-                report.refused += 1
-                continue
+            switch mapped {
+            case .event(let c): if seen.insert(c.importKey).inserted { candidates.append(c) }
+            case .unpaired(let u) where saved.covers(u): unpaired.append(u)
+            case .unpaired, .refused: report.refused += 1
             }
-            if seen.insert(c.importKey).inserted { candidates.append(c) }
         }
-        let match = saved.match(candidates, kinds: endpoint.kinds, accountId: accountId, byId: byId)
+        let match = saved.match(candidates, unpaired: unpaired, kinds: endpoint.kinds, accountId: accountId, byId: byId)
         report.matchedByKey = match.byKey
         if match.byStatementId > 0 { report.matchedByStatementKeyForm = ["EOF<fill id>": match.byStatementId] }
         report.matchedByFingerprint = match.byFingerprint

@@ -244,6 +244,7 @@ extension CoreLogic {
             // The last page reaches past the window: what lies beyond it is already saved.
             let window = items.filter { date($0) >= stopBefore }
             decision.items = window.count
+            var unpaired: [Unpaired] = []
             for mapped in map(window) {
                 switch mapped {
                 case .event(let c):
@@ -251,6 +252,9 @@ extension CoreLogic {
                     if seen.insert(c.importKey).inserted { candidates.append(c) }
                 case .refused(let r):
                     refusals.insert(r)
+                case .unpaired(let u):
+                    // After the statements nothing says what it is; a statement covering it does.
+                    if saved.covers(u) { unpaired.append(u) } else { refusals.insert(.unpairedConversion(Funds.dayStart(u.at))) }
                 }
             }
             guard refusals.isEmpty else {
@@ -261,7 +265,7 @@ extension CoreLogic {
             let ids = Set(candidates.map { BrokerEvents.recordId(accountId: accountId, importKey: $0.importKey) })
             let byId = Dictionary(try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { ids.contains($0.id) }))
                 .map { ($0.id, $0) }) { first, _ in first }
-            let match = saved.match(candidates, kinds: endpoint.kinds, accountId: accountId, byId: byId)
+            let match = saved.match(candidates, unpaired: unpaired, kinds: endpoint.kinds, accountId: accountId, byId: byId)
             decision.match = match
             var why: [String] = []
             if !match.unmatched.isEmpty {
@@ -380,6 +384,30 @@ extension CoreLogic {
         enum Mapped {
             case event(Candidate)
             case refused(Refusal)
+            // Cash movements in one second, touching another wallet, that aren't one conversion.
+            case unpaired(Unpaired)
+        }
+
+        struct Unpaired {
+            struct Leg: Hashable {
+                let type: String
+                let currency: String
+                let amount: Decimal
+            }
+
+            let at: Date
+            let legs: [Leg]
+
+            // What a statement's conversion rows at a second moved, as cash movements: what left one wallet, what
+            // reached the other before the fee, and the fee.
+            static func legs(of print: BrokerEvents.Fingerprint) -> [Leg] {
+                guard let amount = print.amount, let currency = print.currency, let received = print.counterAmount,
+                      let to = print.counterCurrency else { return [] }
+                let fee = print.fee ?? 0
+                return [Leg(type: "WITHDRAW", currency: currency, amount: abs(amount)),
+                        Leg(type: "DEPOSIT", currency: to, amount: received - fee)]
+                    + (fee == 0 ? [] : [Leg(type: "FEE", currency: to, amount: abs(fee))])
+            }
         }
 
         // A trade moves its net value; a split leg (SELL closes, BUY opens) moves no cash and is saved
@@ -415,7 +443,8 @@ extension CoreLogic {
         // Cash movements as events. Trading 212 reports a conversion as a withdrawal and a deposit in the same second
         // in two currencies, with its fee, if any, in the currency received and the deposit before it: one conversion
         // event, as a statement saves its row, keyed t212:v1:conv:<withdrawal's reference>+<deposit's reference>
-        // (D26). A second whose deposits or withdrawals touch another wallet is read only as exactly that.
+        // (D26). A second whose deposits or withdrawals touch another wallet is read only as exactly that; anything
+        // else there is unpaired, matched against the statements' conversion rows where they cover it.
         static func map(_ items: [Trading212Transaction]) -> [Mapped] {
             let legTypes: Set<String> = ["WITHDRAW", "DEPOSIT", "FEE"]
             // Pages can shift while they're read, so an item can come twice.
@@ -432,7 +461,7 @@ extension CoreLogic {
             let fees = legs.filter { $0.type == "FEE" }
             guard from.count == 1, to.count == 1, fees.count <= 1, from[0].currency != to[0].currency,
                   from[0].currency == eur || to[0].currency == eur, fees.allSatisfy({ $0.currency == to[0].currency })
-            else { return .refused(.unpairedConversion(Funds.dayStart(time))) }
+            else { return .unpaired(Unpaired(at: time, legs: legs.map { .init(type: $0.type, currency: $0.currency, amount: abs($0.amount)) })) }
             let fee = fees.first.map { -abs($0.amount) } ?? 0
             return .event(Candidate(
                 kind: .conversion, occurredAt: time, apiTicker: nil, isin: nil, name: nil, units: nil, amount: -abs(from[0].amount),
@@ -496,6 +525,11 @@ extension CoreLogic {
                 c.apiTicker.map { resolver.key(apiTicker: $0, isin: c.isin) }
             }
 
+            // Up to the statements' last row and the clock slack after it.
+            func covers(_ u: Unpaired) -> Bool {
+                statementEnd.map { u.at <= $0.addingTimeInterval(BrokerEvents.clockSlack) } ?? false
+            }
+
             func fingerprint(of c: Candidate, at time: Date? = nil) -> BrokerEvents.Fingerprint {
                 BrokerEvents.Fingerprint(kind: c.kind, instrumentKey: key(of: c), units: c.units, amount: c.amount,
                                          currency: c.currency, counterAmount: c.counterAmount, counterCurrency: c.counterCurrency,
@@ -536,9 +570,12 @@ extension CoreLogic {
             // item claimed it. A statement and the API time a fill differently (a limit order's row when it was
             // placed), so the ID decides, never the time. Found by key with another kind, units or cash, it's
             // changed. Then the rest by fingerprint against the statement rows left, whatever its time, and only then a
-            // fee within a minute of a fee row with its amount. Each statement row is claimed once. What matched
-            // nothing is unmatched where the statements cover it and new after them.
-            func match(_ candidates: [Candidate], kinds: Set<BrokerEventKind>, accountId: UUID, byId: [UUID: BrokerEvent]) -> Match {
+            // fee within a minute of a fee row with its amount. Cash movements in a covered second that aren't one
+            // conversion are the statement's conversion rows at that second when those account for every one of them,
+            // and unmatched otherwise. Each statement row is claimed once. What matched nothing is unmatched where the
+            // statements cover it and new after them.
+            func match(_ candidates: [Candidate], unpaired: [Unpaired] = [], kinds: Set<BrokerEventKind>, accountId: UUID,
+                       byId: [UUID: BrokerEvent]) -> Match {
                 var result = Match()
                 var pool = statementPrints(kinds)
                 func found(_ c: Candidate, as e: BrokerEvent) -> Bool {
@@ -593,6 +630,21 @@ extension CoreLogic {
                     claim(print, for: c)
                     result.byNearTime += 1
                 }
+                for u in unpaired {
+                    let rows = pool.filter { $0.key.kind == .conversion && $0.key.second == u.at }
+                    let legs = rows.flatMap { print, keys in keys.flatMap { _ in Unpaired.legs(of: print) } }
+                    guard !rows.isEmpty, Dictionary(legs.map { ($0, 1) }, uniquingKeysWith: +)
+                        == Dictionary(u.legs.map { ($0, 1) }, uniquingKeysWith: +) else {
+                        result.unmatched.append(Candidate(kind: .conversion, occurredAt: u.at, apiTicker: nil, isin: nil, name: nil,
+                                                          units: nil, amount: 0, importKey: "t212:v1:unpaired:\(u.at)"))
+                        continue
+                    }
+                    for (print, keys) in rows {
+                        pool[print] = nil
+                        result.claimed.formUnion(keys)
+                        result.byFingerprint += keys.count
+                    }
+                }
                 result.unclaimed = pool
                 let end = statementEnd ?? .distantPast
                 let unmatchedDividends = Set(pool.keys.filter { $0.kind == .dividend }.map { DividendDay($0.key, $0.day) })
@@ -637,7 +689,8 @@ extension CoreLogic {
             if !days.isEmpty {
                 parts.append("cash movements in another currency on \(days.map { Funds.dayRange($0...$0) }.joined(separator: ", ")) "
                     + "don't form one currency conversion (a withdrawal and a deposit in the same second, one of them in "
-                    + "euros, with at most one fee, in the currency received)")
+                    + "euros, with at most one fee, in the currency received); import a statement covering "
+                    + "\(days.count == 1 ? "that day" : "those days") from the Mac")
             }
             let unpublished = refusals.compactMap { if case .unpublishedCurrency(let c) = $0 { c } else { nil } }.sorted()
             if !unpublished.isEmpty { parts.append("the ECB publishes no rate for \(unpublished.joined(separator: " or "))") }
