@@ -521,6 +521,28 @@ final class InvestmentsTests: XCTestCase {
         XCTAssertEqual(m.latestPositionsEur, 2_000)
     }
 
+    // A reading of 0 (an asset written off, an account emptied) is a reading like any other:
+    // it replaces the last value rather than leaving it standing.
+    func testZeroValuationIsAReading() throws {
+        let ctx = try S.makeContext()
+        let space = S.makeSpace(ctx)
+        let invGroup = makeGroup(ctx, name: "Invest", kind: .investment)
+        let acc = Account(
+            group: invGroup, space: space, externalId: "x",
+            type: .broker, institution: "T", name: "T", currency: "EUR",
+            costBasisOpeningEur: 800, costBasisOpeningAt: day(2025, 1, 1))
+        ctx.insert(acc)
+        _ = makeValuation(ctx, account: acc, asOf: day(2026, 1, 1), marketValueEur: 900)
+        let now = day(2026, 3, 1)
+        _ = try I.recordValuation(account: acc, marketValueEur: 0, asOf: now, in: ctx)
+
+        let m = try XCTUnwrap(try I.loadMetrics(for: [acc], in: ctx)[acc.id])
+        XCTAssertEqual(m.latestAsOf, now)
+        XCTAssertEqual(m.anchorValueEur, 0)
+        XCTAssertEqual(m.valueEur, 0)
+        XCTAssertEqual(m.pnlEur, -800)
+    }
+
     func testOpeningDateIsPinnedToStartOfDaySoResavingCantMoveCostBasis() throws {
         let ctx = try S.makeContext()
         let space = S.makeSpace(ctx)
