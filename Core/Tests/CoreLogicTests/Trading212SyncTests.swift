@@ -140,6 +140,37 @@ final class Trading212SyncTests: XCTestCase {
         XCTAssertEqual(try apiEvents(ctx).map(\.kind), ["deposit"])
     }
 
+    // A dividend is matched by its UTC day, so its paid-on time can be later than the statement row's,
+    // even past the statements' last row: it's the same dividend, never saved twice.
+    func test_aDividendPaidLaterTheSameDayAsTheStatementsLastRow_isMatched() async throws {
+        let fake = FakeTrading212(dividends: ["": F.page([F.dividend("div-9", "2030-01-21T14:00:00Z", amount: "0.90")])])
+        let (ctx, account) = try setUp(fake)
+        let key = "t212:v1:dividend:2030-01-21T10:00:00:ZZA:2.5:EUR0.9#1"
+        ctx.insert(BrokerEvent(
+            id: CoreLogic.BrokerEvents.recordId(accountId: account.id, importKey: key), account: account, kind: "dividend",
+            occurredAt: F.at("2030-01-21T10:00:00Z"), instrumentKey: "ZZA", ticker: "ZZA", isin: F.isinA, units: 2.5,
+            amount: F.d("0.90"), currency: "EUR", amountEur: F.d("0.90"), source: "statement", importKey: key))
+        try ctx.save()
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertEqual(outcome.endpoint(.dividends)?.alreadySaved, 1)
+        XCTAssertEqual(outcome.endpoint(.dividends)?.inserted, 0)
+        XCTAssertTrue(try apiEvents(ctx).isEmpty)
+    }
+
+    // Paid on the day the statements end, dated midnight, but after the export: not in them, so new.
+    func test_aDividendDatedMidnightOfTheStatementsLastDay_thatTheyDontHold_isNew() async throws {
+        let fake = FakeTrading212(dividends: ["": F.page([F.dividend("div-8", "2030-01-21T00:00:00Z", amount: "1.10")])])
+        let (ctx, account) = try setUp(fake)
+        var cache = CoreLogic.Trading212Cache()
+        let outcome = await run(fake, account, ctx, cache: &cache)
+
+        XCTAssertNil(outcome.endpoint(.dividends)?.refused)
+        XCTAssertEqual(outcome.endpoint(.dividends)?.inserted, 1)
+        XCTAssertEqual(try apiEvents(ctx).map(\.importKey), ["t212:v1:div:div-8"])
+    }
+
     func test_aUSDWalletItem_isRefusedWithTheImportAStatementMessage() async throws {
         let fake = FakeTrading212(
             orders: ["": F.page([F.fill("8000000002", "2030-01-25T15:00:00Z", units: "1", net: "-50", wallet: "USD")])],
