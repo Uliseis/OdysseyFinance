@@ -273,6 +273,21 @@ final class InvestmentRefreshTests: XCTestCase {
     }
 
     @MainActor
+    func testWhileTheVerifyToolHoldsIt_theHistoryIsntFollowed() async throws {
+        let ctx = try S.makeContext()
+        _ = try t212Account(ctx, statements: true)
+        let fake = FakeTrading212(positions: positions())
+        CoreLogic.Trading212Sync.held = true
+        defer { CoreLogic.Trading212Sync.held = false }
+
+        let outcome = await R.run(in: ctx, keychain: keys, trading212: { _ in fake }, trading212Cache: MemoryTrading212Cache(),
+                                  now: t212Now)
+        XCTAssertEqual(outcome.notices, ["Trading 212's history isn't followed while it's being verified."])
+        let asked = await fake.asked
+        XCTAssertEqual(asked, ["summary", "positions"])
+    }
+
+    @MainActor
     func testMissingScopes_stillSaveTheValue_andAreNamed() async throws {
         let ctx = try S.makeContext()
         let account = try t212Account(ctx, statements: true)

@@ -44,7 +44,9 @@ extension CoreLogic {
         static let pagesPerRun = 15
         // How far before the newest saved event of its kinds an endpoint reads back.
         static let overlapDays = 7
-        static let historyEndpoints: [Trading212Endpoint] = [.orders, .dividends, .transactions]
+        // Set by the DEBUG verify tool, so the launch that checks the API against the statements saves
+        // nothing from it before the check is read.
+        @MainActor public static var held = false
 
         // Only once the account's statements are imported: the API never starts a history of its own.
         @MainActor
