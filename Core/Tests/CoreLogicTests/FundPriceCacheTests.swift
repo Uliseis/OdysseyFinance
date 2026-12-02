@@ -184,6 +184,58 @@ final class FundPriceCacheTests: XCTestCase {
         XCTAssertEqual(loaded.forex["GBP"]?.rates.first?.close.description, "0.8412")
     }
 
+    // MARK: - Stock prices in euros
+
+    private func utcDay(_ n: Int) -> Date { Date(timeIntervalSince1970: Double(21_990 + n) * 86_400) }
+    private func close(_ n: Int, _ value: String) -> DailyClose { DailyClose(day: utcDay(n), close: Decimal(string: value)!) }
+
+    func testAStockPricedInEurosIsPricedAtItsCloses() {
+        var cache = CoreLogic.FundPriceCache()
+        cache.stocks["ZZ0000000S04"] = .init(symbol: "ZZE.XETRA", currency: "EUR", closes: [close(0, "56.78"), close(1, "57.02")])
+        XCTAssertEqual(cache.stockEurPrices(isin: "ZZ0000000S04"), [
+            .init(date: utcDay(0), priceEur: Decimal(string: "56.78")!), .init(date: utcDay(1), priceEur: Decimal(string: "57.02")!),
+        ])
+    }
+
+    func testADollarCloseIsDividedByTheLatestRateOnOrBeforeItsDayAtMostAWeekOld() {
+        var cache = CoreLogic.FundPriceCache()
+        cache.stocks["ZZ0000000S01"] = .init(symbol: "ZZA.US", currency: "USD", closes: [
+            close(0, "140"),        // before the first rate: left out
+            close(2, "141.37"),     // its own day's rate
+            close(3, "142.5"),      // no rate that day: the day before's
+            close(9, "143.25"),     // the last rate is exactly a week old
+            close(10, "144"),       // eight days old: left out
+            close(12, "145.5"),     // a new rate that day
+        ])
+        cache.forex["USD"] = .init(rates: [close(12, "1.0901"), close(1, "1.0834"), close(2, "1.0846")], fetchedDay: utcDay(12))
+        let prices = cache.stockEurPrices(isin: "ZZ0000000S01")
+        XCTAssertEqual(prices.map(\.date), [2, 3, 9, 12].map(utcDay))
+        XCTAssertEqual(prices.map(\.priceEur), [
+            Decimal(string: "141.37")! / Decimal(string: "1.0846")!,
+            Decimal(string: "142.5")! / Decimal(string: "1.0846")!,
+            Decimal(string: "143.25")! / Decimal(string: "1.0846")!,
+            Decimal(string: "145.5")! / Decimal(string: "1.0901")!,
+        ])
+    }
+
+    func testPenceArePoundsDividedByThePoundsRate() {
+        var cache = CoreLogic.FundPriceCache()
+        cache.stocks["ZZ0000000S03"] = .init(symbol: "ZZL.LSE", currency: "GBX", closes: [close(2, "1234.5")])
+        cache.forex["GBP"] = .init(rates: [close(2, "0.8412")], fetchedDay: utcDay(2))
+        cache.forex["GBX"] = .init(rates: [close(2, "99")], fetchedDay: utcDay(2))
+        XCTAssertEqual(cache.stockEurPrices(isin: "ZZ0000000S03"),
+                       [.init(date: utcDay(2), priceEur: Decimal(string: "12.345")! / Decimal(string: "0.8412")!)])
+    }
+
+    func testAStockWithoutClosesOrRatesHasNoPrices() {
+        var cache = CoreLogic.FundPriceCache()
+        XCTAssertEqual(cache.stockEurPrices(isin: "ZZ0000000S01"), [])
+        cache.stocks["ZZ0000000S01"] = .init(symbol: "ZZA.US", currency: "USD", closes: [close(2, "141.37")])
+        XCTAssertEqual(cache.stockEurPrices(isin: "ZZ0000000S01"), [], "no dollar rates")
+        cache.forex["GBP"] = .init(rates: [close(2, "0.8412")], fetchedDay: utcDay(2))
+        XCTAssertEqual(cache.stockEurPrices(isin: "ZZ0000000S01"), [], "another currency's rates don't convert it")
+    }
+
     func testDailyPricesEndWithTheNewestAcceptedPrice() {
         let d1 = Date(timeIntervalSince1970: 21_990 * 86_400), d2 = d1.addingTimeInterval(86_400)
         var entry = CoreLogic.FundPriceCache.Entry(name: "Example Fund", currency: "EUR")
