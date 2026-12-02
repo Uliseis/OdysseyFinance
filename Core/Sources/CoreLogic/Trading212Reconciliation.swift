@@ -190,28 +190,10 @@ extension CoreLogic {
             let readingValue: Decimal, brokerCash: Decimal, unrealised: Decimal
             let stocks: [StockLine], units: [UnitsCheck], readingsCheck: Decimal?
             if let reading {
-                let resolver = Stocks.KeyResolver(events)
-                var values: [String: Decimal] = [:], quantities: [String: Decimal] = [:]
-                var listed: [String: T212Reading.Position] = [:]
-                for p in reading.positions {
-                    let key = resolver.key(apiTicker: p.apiTicker, isin: p.isin)
-                    values[key, default: 0] += Funds.cents(p.currentValueEur)
-                    quantities[key, default: 0] += p.quantity
-                    listed[key] = listed[key] ?? p
-                }
-                let traded = Dictionary(uniqueKeysWithValues: ledger.positions.map { ($0.instrumentKey, $0) })
-                stocks = Set(traded.keys).union(values.keys).sorted().map { key in
-                    StockLine(
-                        position: traded[key] ?? Stocks.Position(
-                            instrumentKey: key, name: listed[key]?.name, isin: listed[key]?.isin, lots: [],
-                            realisedEur: 0, dividendsEur: 0),
-                        valueEur: values[key] ?? 0)
-                }
-                units = stocks.filter { $0.position.isHeld || quantities[$0.position.instrumentKey] != nil }.map {
-                    UnitsCheck(instrumentKey: $0.position.instrumentKey, ledgerUnits: $0.position.units,
-                               readingUnits: quantities[$0.position.instrumentKey] ?? 0)
-                }
-                let positionsValue = values.values.reduce(0, +)
+                let lines = stockLines(events: events, ledger: ledger, reading: reading)
+                stocks = lines.stocks
+                units = lines.units
+                let positionsValue = stocks.reduce(0) { $0 + ($1.valueEur ?? 0) }
                 brokerCash = Funds.cents(reading.summary.cash)
                 readingValue = positionsValue + brokerCash
                 unrealised = positionsValue - openCost
@@ -239,6 +221,29 @@ extension CoreLogic {
                 cashCheckIncludesRateDifference: ledger.wallets.contains { $0.key != "EUR" && $0.value != 0 },
                 readingsCheckEur: readingsCheck, units: units, stocks: stocks,
                 wallets: ledger.wallets, walletsEur: walletsEur, ratesUsed: ratesUsed)
+        }
+
+        // Every stock traded or listed in the reading, by instrument key, valued at the sum of its
+        // positions' values in cents (0 for one the reading doesn't list), and the units check of
+        // each held or listed one. The rows on an account's page are these lines, so they add up
+        // to U exactly.
+        static func stockLines(
+            events: [Stocks.Event], ledger: Stocks.Ledger, reading: T212Reading
+        ) -> (stocks: [StockLine], units: [UnitsCheck]) {
+            let listed = Stocks.listed(reading, resolver: Stocks.KeyResolver(events))
+            let traded = Dictionary(uniqueKeysWithValues: ledger.positions.map { ($0.instrumentKey, $0) })
+            let stocks = Set(traded.keys).union(listed.keys).sorted().map { key in
+                StockLine(
+                    position: traded[key] ?? Stocks.Position(
+                        instrumentKey: key, name: listed[key]?.position.name, isin: listed[key]?.position.isin, lots: [],
+                        realisedEur: 0, dividendsEur: 0),
+                    valueEur: listed[key]?.valueEur ?? 0)
+            }
+            let units = stocks.filter { $0.position.isHeld || listed[$0.position.instrumentKey] != nil }.map {
+                UnitsCheck(instrumentKey: $0.position.instrumentKey, ledgerUnits: $0.position.units,
+                           readingUnits: listed[$0.position.instrumentKey]?.quantity ?? 0)
+            }
+            return (stocks, units)
         }
     }
 }
