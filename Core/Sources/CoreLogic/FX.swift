@@ -32,7 +32,8 @@ public enum FX {
 
     public static func parseEcbXml(_ xml: String) -> [EcbRate] {
         let dayPattern = #"<Cube\s+time="([^"]+)">([\s\S]*?)</Cube>"#
-        let ccyPattern = #"<Cube\s+currency="([^"]+)"\s+rate="([^"]+)"\s*/>"#
+        // Only a plain decimal is a rate: Decimal(string:) reads what it can of a prefix, so "1,0856" would be 1.
+        let ccyPattern = #"<Cube\s+currency="([^"]+)"\s+rate="([0-9]+(?:\.[0-9]+)?)"\s*/>"#
         guard
             let dayRegex = try? NSRegularExpression(pattern: dayPattern),
             let ccyRegex = try? NSRegularExpression(pattern: ccyPattern)
@@ -52,8 +53,7 @@ public enum FX {
             for ccy in ccyMatches {
                 let code = inner.substring(with: ccy.range(at: 1))
                 let rateStr = inner.substring(with: ccy.range(at: 2))
-                // Decimal(string:) reads what it can of a prefix: "1,0856" would be 1.
-                guard rateStr.wholeMatch(of: /\d+(\.\d+)?/) != nil, let rate = Decimal(string: rateStr), rate > 0 else { continue }
+                guard let rate = Decimal(string: rateStr), rate > 0 else { continue }
                 out.append(EcbRate(date: date, currency: code, rate: rate))
             }
         }
