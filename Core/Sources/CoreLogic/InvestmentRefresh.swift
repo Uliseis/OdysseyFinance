@@ -189,6 +189,20 @@ extension CoreLogic {
             }
         }
 
+        // Whether a stock's page asks for its year: held, and without its year or the euro rates its
+        // newest closes need, so a fetch would ask for something.
+        public static func wantsStockYear(isin: String, currency: String, held: Bool, cache: FundPriceCache, now: Date) -> Bool {
+            held && (cache.stocks[isin]?.yearFetchedDay == nil
+                     || stockNeedsRates(cache, isin: isin, currency: currency, today: Funds.dayStart(now)))
+        }
+
+        // Rates fetched more than a week before the stock's year leave its newest closes unconverted.
+        static func stockNeedsRates(_ cache: FundPriceCache, isin: String, currency: String, today: Date) -> Bool {
+            guard let rateCurrency = FundPriceCache.rateCurrency(for: currency) else { return false }
+            guard let fetched = cache.forex[rateCurrency]?.fetchedDay else { return true }
+            return Funds.days(from: fetched, to: cache.stocks[isin]?.yearFetchedDay ?? today) > Funds.priceMaxAgeDays
+        }
+
         // Year fetches run one after another, each after the refresh going when it was asked for:
         // they all rewrite the cache file. Like a run, each is a task of its own.
         @MainActor
@@ -842,12 +856,7 @@ extension CoreLogic {
             let today = loaded.today
             var cache = loaded.cache
             let rateCurrency = FundPriceCache.rateCurrency(for: currency)
-            // Rates fetched more than a week before the stock's year leave its newest closes unconverted.
-            func needsRates() -> Bool {
-                guard let rateCurrency else { return false }
-                guard let fetched = cache.forex[rateCurrency]?.fetchedDay else { return true }
-                return Funds.days(from: fetched, to: cache.stocks[isin]?.yearFetchedDay ?? today) > Funds.priceMaxAgeDays
-            }
+            func needsRates() -> Bool { stockNeedsRates(cache, isin: isin, currency: currency, today: today) }
             if cache.stocks[isin]?.yearFetchedDay != nil, !needsRates() { return .alreadyHad }
             if cache.stockAttempts[isin] == today { return .notToday("a year of prices was already asked for today") }
             let source: any StockPriceSource
