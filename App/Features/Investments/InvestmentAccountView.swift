@@ -11,6 +11,7 @@ struct InvestmentAccountView: View {
     @State private var period: CoreLogic.Investments.Period
     @State private var vm: InvestmentsModel?
     @State private var funds: FundHoldings?
+    @State private var stocks: CoreLogic.Stocks.Holdings?
     @State private var valuing = false
 
     init(account: Account, period: CoreLogic.Investments.Period) {
@@ -66,9 +67,15 @@ struct InvestmentAccountView: View {
                    let breakdown = CoreLogic.Funds.pnlBreakdown(pnlEur: pnl, positions: funds.positions) {
                     PnlBreakdownSection(breakdown: breakdown).id("pnl")
                 }
+                if let stocks {
+                    StocksPnlSection(holdings: stocks).id("pnl")
+                }
             }
             if let funds {
                 FundsSection(holdings: funds, onImport: nil).id("funds")
+            }
+            if let stocks {
+                StocksSection(holdings: stocks, accountId: account.id).id("stocks")
             }
             if accountIsLive {
                 Section {
@@ -86,6 +93,7 @@ struct InvestmentAccountView: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: Account.self) { AccountDetailView(account: $0) }
         .navigationDestination(for: FundRoute.self) { FundDetailView(route: $0) }
+        .navigationDestination(for: StockRoute.self) { StockView(route: $0) }
         .toolbar {
             if accountIsLive {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -101,9 +109,15 @@ struct InvestmentAccountView: View {
     }
 
     private func reload() {
-        guard accountIsLive else { vm = nil; funds = nil; return }
-        vm = InvestmentsModel.load(account: account, period: period, in: ctx)
+        guard accountIsLive else { vm = nil; funds = nil; stocks = nil; return }
+        let vm = InvestmentsModel.load(account: account, period: period, in: ctx)
+        self.vm = vm
         funds = FundHoldings.load(for: account, in: ctx)
+        // The breakdown explains the P&L the header shows, so it takes the header's figures.
+        let metrics = vm.metrics[account.id]
+        stocks = CoreLogic.Stocks.holdings(
+            for: account, cache: Trading212CacheFile().load(), pnlEur: metrics?.pnlEur,
+            costBasisEur: metrics?.costBasisEur, in: ctx)
     }
 }
 
