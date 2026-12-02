@@ -446,8 +446,9 @@ public enum BridgeExecutor {
                 + (unsaved == 0 ? "" : "; not saved: \(summary.skippedInProgress) in progress, "
                     + "\(summary.skippedCancelled) cancelled, \(summary.skippedRejected) rejected")
 
-        case .setBrokerCashAnchor(let accountId, let amount, let at):
+        case .setBrokerCashAnchor(let accountId, let requested, let at):
             let account = try investmentAccount(accountId, in: ctx)
+            let amount = try anchorAmount(requested)
             try requireDay(amount, at)
             let was = (amount: account.brokerCashAnchorEur, at: account.brokerCashAnchorAt)
             // Pinned to the UTC day as CoreLogic stores it and compared by that day as CoreLogic
@@ -471,8 +472,9 @@ public enum BridgeExecutor {
                 step.message = "No anchor: the cash at the broker isn't tracked"
             }
 
-        case .setCostBasisOpening(let accountId, let amount, let at):
+        case .setCostBasisOpening(let accountId, let requested, let at):
             let account = try investmentAccount(accountId, in: ctx)
+            let amount = try anchorAmount(requested)
             try requireDay(amount, at)
             let was = (amount: account.costBasisOpeningEur, at: account.costBasisOpeningAt)
             let day = amount == nil ? nil : at.map(FX.startOfUTCDay)
@@ -651,6 +653,13 @@ public enum BridgeExecutor {
     // an anchor tracks nothing.
     private static func requireDay(_ amount: Decimal?, _ at: Date?) throws {
         if amount != nil && at == nil { throw BridgeExecutorError.invalid("at is required when amountEur is set") }
+    }
+
+    // The phone's valuation screen refuses a negative opening or anchor, so every save there
+    // would fail; and it shows them in cents, so anything finer would be saved back rounded.
+    private static func anchorAmount(_ amount: Decimal?) throws -> Decimal? {
+        if let amount, amount < 0 { throw BridgeExecutorError.invalid("amountEur can't be negative; 0 means there was nothing") }
+        return amount.map(toCents)
     }
 
     private static func fundImportReason(_ error: Error, account: String) -> String {
