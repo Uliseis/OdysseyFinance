@@ -711,8 +711,6 @@ public enum BridgeExecutor {
             return "\(account) isn't valued from Trading 212: set its live source to t212 first"
         case .hasFundTrades:
             return "\(account) holds fund trades; a Trading 212 history goes on an account of its own"
-        case .apiEventsPresent:
-            return "\(account) already has events from the Trading 212 API, and statement rows can't be matched against them yet"
         case .unreadable(let file, let parse):
             return "statement \(file)" + trading212ParseText(parse)
         case .conflictingRows(let keys):

@@ -461,14 +461,71 @@ final class BrokerEventImportTests: XCTestCase {
             try ctx.save()
             return account
         }, .hasFundTrades)
-        // Matching statement rows against the API's comes with the API sync.
-        XCTAssertEqual(try refusal { ctx in
-            let account = try makeAccount(ctx)
-            ctx.insert(BrokerEvent(id: UUID(), account: account, kind: "interest", occurredAt: now, amount: 1, currency: "EUR",
-                                   source: "api", importKey: "t212:v1:api-row"))
-            try ctx.save()
-            return account
-        }, .apiEventsPresent)
+    }
+
+    // MARK: - Events from the API
+
+    private func apiEvent(_ ctx: ModelContext, _ account: Account, _ kind: BrokerEventKind, _ time: String, key: String? = nil,
+                          ticker: String? = nil, isin: String? = nil, units: String? = nil, amount: String,
+                          importKey: String) {
+        let at = Trading212CSV.parseTime(time)!
+        ctx.insert(BrokerEvent(
+            id: B.recordId(accountId: account.id, importKey: importKey), account: account, kind: kind.rawValue, occurredAt: at,
+            instrumentKey: key, ticker: ticker, isin: isin, units: units.map(d), amount: d(amount), currency: "EUR",
+            amountEur: d(amount), source: "api", importKey: importKey))
+    }
+
+    private typealias Trading212CSV = CoreLogic.Trading212CSV
+
+    // The API sync saved these first (D23); the statement's rows for them are the same events.
+    func test_rowsTheAPIAlreadySaved_areMatchedByFingerprint_andCountedAsSaved() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .deposit, "2030-01-02 09:00:00", amount: "1000.00", importKey: "t212:v1:dep-ref")
+        apiEvent(ctx, account, .buy, "2030-01-03 14:30:15", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "2.5",
+                 amount: "-100.00", importKey: "t212:v1:fill:8000000001")
+        apiEvent(ctx, account, .dividend, "2030-01-20 00:00:00", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "2.5",
+                 amount: "0.85", importKey: "t212:v1:div:div-ref")
+        try ctx.save()
+
+        let s = try B.importStatements(csvs: [S.csv(S.older, [S.deposit, S.buyEur, S.dividend, S.adrFee])], ecbRates: [],
+                                       into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .deposit)?.saved, 1)
+        XCTAssertEqual(count(s, .buy)?.saved, 1)
+        XCTAssertEqual(count(s, .dividend)?.saved, 1)
+        XCTAssertEqual(count(s, .fee)?.new, 1)
+        XCTAssertEqual(try events(ctx).filter { $0.source == "statement" }.map(\.kind), ["fee"])
+        XCTAssertEqual(s.netPaidInEur, 1000, "the deposit counts once")
+    }
+
+    func test_aRowThatDiffersFromTheAPIsEvent_isSaved() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .buy, "2030-01-03 14:30:16", key: "ZZA", ticker: "ZZA_US_EQ", isin: S.isinA, units: "2.5",
+                 amount: "-100.00", importKey: "t212:v1:fill:8000000001")
+        try ctx.save()
+        let s = try B.importStatements(csvs: [S.csv(S.older, [S.buyEur])], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .buy)?.new, 1, "a second apart is another trade")
+    }
+
+    // A stock first bought after the statements was keyed by its API ticker; a later statement's rows
+    // for it join that position instead of opening a second one under the statement's ticker.
+    func test_aStockKnownOnlyFromTheAPI_keepsItsKeyWhenAStatementCoversIt() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = try makeAccount(ctx)
+        apiEvent(ctx, account, .buy, "2030-01-03 14:30:15", key: "ZZA_US_EQ", ticker: "ZZA_US_EQ", isin: S.isinA, units: "2.5",
+                 amount: "-100.00", importKey: "t212:v1:fill:8000000001")
+        try ctx.save()
+        var sale = S.buyEur
+        sale["Action"] = "Market sell"
+        sale["ID"] = "EOF0000000099"
+        sale["time"] = "2030-01-10 10:00:00"
+        sale["No. of shares"] = "1.0000000000"
+        sale["Total"] = "45.00"
+        let s = try B.importStatements(csvs: [S.csv(S.older, [S.buyEur, sale])], ecbRates: [], into: account, in: ctx, now: now)
+        XCTAssertEqual(count(s, .buy)?.saved, 1)
+        XCTAssertEqual(try event(ctx, "t212:v1:EOF0000000099").instrumentKey, "ZZA_US_EQ")
+        XCTAssertEqual(s.units.map { "\($0.key) \($0.after)" }, ["ZZA_US_EQ 1.5"])
     }
 
     // MARK: - ECB rates

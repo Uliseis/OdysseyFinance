@@ -168,8 +168,6 @@ extension CoreLogic {
             // The account's live value source isn't Trading 212.
             case notTrading212
             case hasFundTrades
-            // Matching statement rows against events from the API comes with the API sync.
-            case apiEventsPresent
             // `file` counts the statements from 1.
             case unreadable(file: Int, Trading212CSV.ParseError)
             // Import keys the files report with different content.
@@ -188,9 +186,10 @@ extension CoreLogic {
 
         // All or nothing: one error and nothing is written. The files are joined by import key,
         // so overlapping statements and a statement imported again add only rows not saved yet.
-        // A saved row is never changed. Every new row that touches a wallet other than the euro
-        // one needs that day's rate in `ecbRates`, and its EUR amount is the amount at that rate
-        // in cents, rounded half up.
+        // A saved row is never changed, and a row the API sync saved first is matched by its
+        // fingerprint (D23). Every new row that touches a wallet other than the euro one needs that
+        // day's rate in `ecbRates`, and its EUR amount is the amount at that rate in cents, rounded
+        // half up.
         @MainActor @discardableResult
         public static func importStatements(
             csvs: [String], ecbRates: [DayRate], into account: Account, in ctx: ModelContext, now: Date = .now
@@ -203,7 +202,6 @@ extension CoreLogic {
                 throw ImportError.hasFundTrades
             }
             let saved = try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { $0.account?.id == accountId }))
-            guard !saved.contains(where: { $0.source == apiSource }) else { throw ImportError.apiEventsPresent }
 
             var incoming: [String: Trading212CSV.Row] = [:]
             var order: [String] = []
@@ -234,7 +232,14 @@ extension CoreLogic {
             for event in try ctx.fetch(FetchDescriptor<BrokerEvent>(predicate: #Predicate { ids.contains($0.id) })) {
                 if let key = keyById[event.id], existing[key] == nil { existing[key] = event }
             }
-            let changed = order.filter { key in existing[key].map { Content($0) != Content(incoming[key]!) } ?? false }
+            // An event the API saved under the same key (a cash movement whose reference is the row's ID)
+            // reports its instrument its own way, so only its kind, cash and units are compared.
+            let changed = order.filter { key in
+                guard let event = existing[key], let row = incoming[key] else { return false }
+                return event.source == apiSource
+                    ? (event.kind, event.amount, event.units) != (row.kind.rawValue, row.amount, row.units)
+                    : Content(event) != Content(row)
+            }
             guard changed.isEmpty else { throw ImportError.changedRows(changed) }
             let fresh = order.filter { existing[$0] == nil }.map { incoming[$0]! }
 
@@ -265,14 +270,28 @@ extension CoreLogic {
 
             let unsupported = fresh.filter { $0.kind == .conversion && $0.currency != eur && $0.counterCurrency != eur }
             guard unsupported.isEmpty else { throw ImportError.unsupportedConversions(unsupported.map(\.importKey)) }
+            // A row the API sync saved first is that event (D23): each event matched once, by fingerprint.
+            // The API reports euros only.
+            let instruments = Instruments(saved: saved, incoming: order.map { incoming[$0]! })
+            var apiPrints = saved.filter { $0.source == apiSource }.compactMap(Fingerprint.init)
+                .reduce(into: [Fingerprint: Int]()) { $0[$1, default: 0] += 1 }
+            let toInsert = fresh.filter { row in
+                guard row.currency == eur,
+                      let print = Fingerprint(kind: row.kind, instrumentKey: instruments.key(for: row), units: row.units,
+                                              amount: row.amount, currency: row.currency, amountEur: row.amount, at: row.occurredAt),
+                      let left = apiPrints[print], left > 0 else { return true }
+                apiPrints[print] = left - 1
+                return false
+            }
+            let insertedKeys = Set(toInsert.map(\.importKey))
+
             let usable = ecbRates.filter { $0.rate > 0 && $0.isCurrent }
             let table = Dictionary(usable.map { (CurrencyDay(day: $0.day, currency: $0.currency), $0) }) { first, _ in first }
-            let needed = Set(fresh.compactMap(rateNeeded))
+            let needed = Set(toInsert.compactMap(rateNeeded))
             let missing = needed.filter { table[$0] == nil }
             guard missing.isEmpty else { throw ImportError.missingRates(missing.sorted().map { "\($0.day) \($0.currency)" }) }
 
-            let instruments = Instruments(saved: saved, incoming: order.map { incoming[$0]! })
-            let inserted = fresh.map { row -> BrokerEvent in
+            let inserted = toInsert.map { row -> BrokerEvent in
                 let rate = rateNeeded(row).map { table[$0]!.rate }
                 let amountEur = row.currency == eur ? row.amount : Funds.cents(row.amount / rate!)
                 let event = BrokerEvent(
@@ -299,7 +318,7 @@ extension CoreLogic {
             return ImportSummary(
                 counts: BrokerEventKind.allCases.compactMap { kind in
                     let all = order.filter { incoming[$0]!.kind == kind }
-                    let new = all.filter(freshKeys.contains).count
+                    let new = all.filter(insertedKeys.contains).count
                     return all.isEmpty ? nil : .init(kind: kind, new: new, alreadySaved: all.count - new)
                 },
                 inserted: inserted.map(\.id),
@@ -397,12 +416,22 @@ extension CoreLogic {
         // takes its ticker when that is an instrument's, else the one instrument with its ISIN,
         // else the one instrument whose name it prints (older files put the company name in
         // Ticker, with no ISIN), else what it prints. Known from saved events and the statements.
+        // A stock the account knows only from the API (bought after its statements) keeps the API's
+        // key, found by ISIN, so a later statement's rows join its position.
         private struct Instruments {
             var keys = Set<String>()
             var byISIN: [String: Set<String>] = [:]
             var byName: [String: Set<String>] = [:]
+            var statementKeys = Set<String>()
+            var apiOnlyByISIN: [String: Set<String>] = [:]
 
             init(saved: [BrokerEvent], incoming: [Trading212CSV.Row]) {
+                let positions = saved.filter { BrokerEventKind(rawValue: $0.kind).map(positionKinds.contains) ?? false }
+                statementKeys = Set(positions.filter { $0.source == statementSource }.compactMap(\.instrumentKey))
+                for e in positions where e.source == apiSource {
+                    guard let key = e.instrumentKey, !statementKeys.contains(key), let isin = e.isin else { continue }
+                    apiOnlyByISIN[isin, default: []].insert(key)
+                }
                 let reported = saved.compactMap { e in
                     BrokerEventKind(rawValue: e.kind).flatMap { positionKinds.contains($0) ? e.instrumentKey : nil }
                         .map { (key: $0, isin: e.isin, name: e.name) }
@@ -417,9 +446,12 @@ extension CoreLogic {
             }
 
             func key(for row: Trading212CSV.Row) -> String? {
-                if positionKinds.contains(row.kind) { return row.ticker }
-                guard row.kind == .fee else { return nil }
                 func only(_ found: Set<String>?) -> String? { found?.count == 1 ? found!.first : nil }
+                if positionKinds.contains(row.kind) {
+                    guard let ticker = row.ticker, !statementKeys.contains(ticker) else { return row.ticker }
+                    return row.isin.flatMap { only(apiOnlyByISIN[$0]) } ?? ticker
+                }
+                guard row.kind == .fee else { return nil }
                 if let ticker = row.ticker, keys.contains(ticker) { return ticker }
                 return row.isin.flatMap { only(byISIN[$0]) }
                     ?? [row.ticker, row.name].compactMap { $0 }.lazy.compactMap { only(byName[$0]) }.first
