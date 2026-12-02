@@ -345,9 +345,38 @@ final class Trading212ForeignWalletTests: XCTestCase {
             XCTAssertEqual(outcome.endpoint(.transactions)?.refused,
                            "cash movements in another currency on 24 Jan don't form one currency conversion (a withdrawal "
                                + "and a deposit in the same second, one of them in euros, with at most one fee, in the "
-                               + "currency received)", name)
+                               + "currency received); import a statement covering that day from the Mac", name)
             XCTAssertTrue(try apiEvents(ctx).isEmpty, name)
         }
+    }
+
+    // Two conversions in one second the statements cover aren't one conversion, but the statements say what they are:
+    // their rows at that second account for every cash movement, so they're already saved, not refused.
+    func test_twoConversionsInOneSecondTheStatementsHold_areMatchedTogether() async throws {
+        func outcome(statementHoldsBoth: Bool) async throws -> (Sync.EndpointOutcome?, [BrokerEvent]) {
+            let ctx = try TransferTestSupport.makeContext()
+            let account = try makeAccount(ctx)
+            var second = S.toUsd
+            second["ID"] = "AB12CD4"
+            second["Currency conversion from amount"] = "50.00"
+            second["Currency conversion to amount"] = "54.00"
+            second["Currency conversion fee"] = "-0.08"
+            try importStatement([S.deposit, S.toUsd] + (statementHoldsBoth ? [second] : []) + [S.interestUsd],
+                                xml: published(through: "2030-01-28"), into: account, ctx)
+            let fake = FakeTrading212(transactions: ["": F.page(
+                conversion("c1-", "2030-01-04T10:00:00Z", from: ("200.00", "EUR"), to: ("216.00", "USD"), fee: ("0.32", "USD"))
+                    + conversion("c2-", "2030-01-04T10:00:00Z", from: ("50.00", "EUR"), to: ("54.00", "USD"), fee: ("0.08", "USD")))])
+            var cache = CoreLogic.Trading212Cache()
+            let result = await run(fake, FakeECB(), account, ctx, cache: &cache).endpoint(.transactions)
+            return (result, try apiEvents(ctx))
+        }
+        let (both, saved) = try await outcome(statementHoldsBoth: true)
+        XCTAssertNil(both?.refused)
+        XCTAssertEqual(both?.alreadySaved, 2)
+        XCTAssertTrue(saved.isEmpty)
+
+        let (one, _) = try await outcome(statementHoldsBoth: false)
+        XCTAssertEqual(one?.refused, "1 conversion at or before the statements' last row (5 Jan) match no row saved from them")
     }
 
     // A statement imported after the sync finds the conversion, the dollar fill and the dollar interest the API saved:
