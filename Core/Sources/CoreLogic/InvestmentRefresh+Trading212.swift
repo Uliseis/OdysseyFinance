@@ -18,9 +18,9 @@ extension CoreLogic.InvestmentRefresh {
     // The summary, then the positions. The value is the positions' values plus the summary's cash,
     // each in cents, from that one reading, so a P&L breakdown from the same reading has no value
     // check to show (D22); the summary's total is its cross-check. Without positions, or when they
-    // and the cash miss the total by more than a euro (an incomplete answer would lower the value
-    // silently), the value is the summary's total in cents. The reading is cached on the device,
-    // one per UTC day (D23).
+    // and the cash miss the total by more than trading212GapLimit (an incomplete answer would lower
+    // the value silently), the value is the summary's total in cents. The reading is cached on the
+    // device, one per UTC day (D23).
     @MainActor
     static func readTrading212(
         keychain: any MarketKeys, source makeSource: (Trading212Credentials) -> any Trading212Source,
@@ -83,7 +83,7 @@ extension CoreLogic.InvestmentRefresh {
         let fromPositions = reading.positions.reduce(0) { $0 + CoreLogic.Funds.cents($1.currentValueEur) }
             + CoreLogic.Funds.cents(cash)
         let total = CoreLogic.Funds.cents(summary.totalValueEur)
-        if abs(total - fromPositions) > trading212GapLimit {
+        if abs(total - fromPositions) > trading212GapLimit(total: total) {
             outcome.notices.append("Trading 212's positions and cash come to \(plain(fromPositions)), "
                 + "\(plain(abs(total - fromPositions))) \(total > fromPositions ? "short of" : "over") its summary's "
                 + "\(plain(total)); the value is the summary's.")
@@ -138,8 +138,11 @@ extension CoreLogic.InvestmentRefresh {
         do { try run.store.save(run.cache) } catch { outcome.notices.append("The Trading 212 cache wasn't saved: \(error)") }
     }
 
-    // Two requests a second apart move less than this; past it the positions answer may be missing some.
-    static let trading212GapLimit: Decimal = 1
+    // The summary and the positions are a second apart, and prices move between them in market hours;
+    // past €5 or 0.5% of the total, whichever is larger, the positions answer may be missing some.
+    static func trading212GapLimit(total: Decimal) -> Decimal {
+        max(5, CoreLogic.Funds.cents(abs(total) * Decimal(string: "0.005")!))
+    }
 
     static func missingScopeText(_ scope: String) -> String {
         "the API key lacks \(scope); add it in Trading 212 → Settings → API"
