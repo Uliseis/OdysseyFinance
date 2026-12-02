@@ -22,6 +22,8 @@ extension CoreLogic.Trading212Sync {
             // Matched only through a statement's key form, by form.
             public var matchedByStatementKeyForm: [String: Int] = [:]
             public var matchedByFingerprint = 0
+            // Found under their key or a statement's key form with another kind, units or cash.
+            public var changed = 0
             // Up to the statements' last row and matched by nothing, by kind.
             public var unmatched: [String: Int] = [:]
             // Of those, the ones a statement row matches but for a second or two (a day for dividends).
@@ -123,24 +125,24 @@ extension CoreLogic.Trading212Sync {
         }
 
         var report = VerifyReport()
+        // As in the sync, an event is also looked up by id (one synced before its account, say).
+        let byId = Dictionary(try ctx.fetch(FetchDescriptor<BrokerEvent>()).map { ($0.id, $0) }) { first, _ in first }
         let orders = await walk { try await source.orders(nextPagePath: $0) }
         let fills = matchForVerify(
-            .orders, orders, saved: saved, map: map, date: \.filledAt, type: \.type,
-            statementKeys: { [("EOF<fill id>", "t212:v1:EOF\($0.id)")] + ($0.orderId.map { [("EOF<order id>", "t212:v1:EOF\($0)")] } ?? []) },
-            accountId: accountId, now: now)
+            .orders, orders, saved: saved, byId: byId, map: map, date: \.filledAt, type: \.type, accountId: accountId, now: now)
         report.orders = fills.endpoint
         report.splitsReproduced = fills.splits
         try dryRun(.orders, orders, date: \.filledAt, map: map, saved: saved, accountId: accountId, in: ctx, into: &report.orders)
         let dividends = await walk { try await source.dividends(nextPagePath: $0) }
         report.dividends = matchForVerify(
-            .dividends, dividends, saved: saved, map: map, date: \.paidOn,
-            type: \.type, statementKeys: { _ in [] }, accountId: accountId, now: now).endpoint
+            .dividends, dividends, saved: saved, byId: byId, map: map, date: \.paidOn, type: \.type, accountId: accountId,
+            now: now).endpoint
         try dryRun(.dividends, dividends, date: \.paidOn, map: map, saved: saved, accountId: accountId, in: ctx,
                    into: &report.dividends)
         let transactions = await walk { try await source.transactions(nextPagePath: $0) }
         report.transactions = matchForVerify(
-            .transactions, transactions, saved: saved, map: map,
-            date: \.dateTime, type: { $0.type }, statementKeys: { _ in [] }, accountId: accountId, now: now).endpoint
+            .transactions, transactions, saved: saved, byId: byId, map: map, date: \.dateTime, type: { $0.type },
+            accountId: accountId, now: now).endpoint
         try dryRun(.transactions, transactions, date: \.dateTime, map: map, saved: saved, accountId: accountId, in: ctx,
                    into: &report.transactions)
         return report
@@ -158,7 +160,7 @@ extension CoreLogic.Trading212Sync {
         else { return }
         report.syncWindowItems = decision.items
         report.syncWindowAlreadySaved = decision.match.alreadySaved
-        report.syncWindowUnmatched = Dictionary(uniqueKeysWithValues: decision.match.unmatched.map { ($0.key.rawValue, $0.value) })
+        report.syncWindowUnmatched = Dictionary(uniqueKeysWithValues: decision.match.unmatchedKinds.map { ($0.key.rawValue, $0.value) })
         report.syncWindowChanged = decision.match.changed.count
         report.syncWouldSave = decision.refused == nil ? decision.match.fresh.count : 0
         report.syncRefuses = decision.refused != nil
@@ -172,11 +174,12 @@ extension CoreLogic.Trading212Sync {
         var problem: String?
     }
 
-    // By key, then by a statement's key form, then by fingerprint for the rest, each statement row
-    // matched once. Items after the statements' last row that match nothing are only counted.
+    // The sync's matching (Saved.match) over every item the walk read: by key, then by a statement's key form, then
+    // by fingerprint for the rest, each statement row claimed once. Items after the statements' last row that match
+    // nothing are only counted.
     private static func matchForVerify<Item>(
-        _ endpoint: Trading212Endpoint, _ walk: Walk<Item>, saved: Saved, map: (Item) -> Mapped, date: (Item) -> Date,
-        type: (Item) -> String?, statementKeys: (Item) -> [(form: String, key: String)], accountId: UUID, now: Date
+        _ endpoint: Trading212Endpoint, _ walk: Walk<Item>, saved: Saved, byId: [UUID: BrokerEvent], map: (Item) -> Mapped,
+        date: (Item) -> Date, type: (Item) -> String?, accountId: UUID, now: Date
     ) -> (endpoint: VerifyReport.Endpoint, splits: Bool?) {
         var report = VerifyReport.Endpoint()
         report.pages = walk.pages
@@ -198,67 +201,31 @@ extension CoreLogic.Trading212Sync {
             $0.source == CoreLogic.BrokerEvents.statementSource
                 && (BrokerEventKind(rawValue: $0.kind).map(endpoint.kinds.contains) ?? false)
         }
-        let statementByKey = Dictionary(statement.map { ($0.importKey, $0) }) { first, _ in first }
         let oldest = walk.items.map(date).min()
         report.oldestItemDaysAgo = oldest.map { CoreLogic.Funds.days(from: $0, to: now) }
         if let first = statement.map(\.occurredAt).min() { report.reachesFirstStatementRow = oldest.map { $0 <= first } ?? false }
         let end = saved.statementEnd ?? .distantPast
 
-        var claimed = Set<String>()
-        var matched = Set<String>()
-        var pending: [Candidate] = []
+        var candidates: [Candidate] = []
         var seen = Set<String>()
         for item in walk.items {
             guard case .event(let c) = map(item) else {
                 report.refused += 1
                 continue
             }
-            guard seen.insert(c.importKey).inserted else { continue }
-            if let event = statementByKey[c.importKey], !claimed.contains(event.importKey) {
-                claimed.insert(event.importKey)
-                matched.insert(c.importKey)
-                report.matchedByKey += 1
-            } else if let (form, key) = statementKeys(item).first(where: { statementByKey[$0.key] != nil && !claimed.contains($0.key) }) {
-                claimed.insert(key)
-                matched.insert(c.importKey)
-                report.matchedByStatementKeyForm[form, default: 0] += 1
-            } else {
-                pending.append(c)
-            }
+            if seen.insert(c.importKey).inserted { candidates.append(c) }
         }
-
-        var unclaimed = statement.filter { !claimed.contains($0.importKey) }.compactMap { e in
-            CoreLogic.BrokerEvents.Fingerprint(e).map { ($0, e.importKey) }
+        let match = saved.match(candidates, kinds: endpoint.kinds, accountId: accountId, byId: byId)
+        report.matchedByKey = match.byKey
+        report.matchedByStatementKeyForm = match.byStatementKeyForm
+        report.matchedByFingerprint = match.byFingerprint
+        report.changed = match.changed.count
+        for (c, _) in match.fresh {
+            // Saving one needs euros.
+            if c.currency == eur { report.newerThanStatements += 1 } else { report.refused += 1 }
         }
-        func claim(_ print: CoreLogic.BrokerEvents.Fingerprint) -> String? {
-            guard let i = unclaimed.firstIndex(where: { $0.0 == print }) else { return nil }
-            return unclaimed.remove(at: i).1
-        }
-        // As the sync does: a fingerprint whatever the time, then what the statements cover decides.
-        var notMatched: [Candidate] = []
-        for c in pending {
-            if let print = saved.fingerprint(of: c), let key = claim(print) {
-                claimed.insert(key)
-                matched.insert(c.importKey)
-                report.matchedByFingerprint += 1
-            } else {
-                notMatched.append(c)
-            }
-        }
-        let unmatchedDividends = Set(unclaimed.filter { $0.0.kind == .dividend }.map { Saved.DividendDay($0.0.key, $0.0.day) })
-        var unmatched: [Candidate] = []
-        for c in notMatched {
-            if saved.covered(c, end: end, unmatchedDividends: unmatchedDividends) {
-                unmatched.append(c)
-            } else if c.currency == eur {
-                report.newerThanStatements += 1
-            } else {
-                // Saving one needs euros.
-                report.refused += 1
-            }
-        }
-        let left = Set(unclaimed.map(\.0))
-        for c in unmatched {
+        let left = Set(match.unclaimed.keys)
+        for c in match.unmatched {
             report.unmatched[c.kind.rawValue, default: 0] += 1
             let shifts: [TimeInterval] = c.kind == .dividend ? [-86_400, 86_400] : [-2, -1, 1, 2]
             let near = shifts.contains { shift in
@@ -271,7 +238,7 @@ extension CoreLogic.Trading212Sync {
 
         let reach = oldest.map(CoreLogic.Funds.dayStart)
         let inReach = statement.filter { e in reach.map { e.occurredAt >= $0 } ?? false }
-        for e in inReach where !claimed.contains(e.importKey) {
+        for e in inReach where !match.claimed.contains(e.importKey) {
             report.statementRowsWithoutTwin[e.kind, default: 0] += 1
         }
 
@@ -282,7 +249,8 @@ extension CoreLogic.Trading212Sync {
             return c
         }
         let splits: Bool? = statementSplits.isEmpty && apiSplits.isEmpty ? nil
-            : statementSplits.allSatisfy { claimed.contains($0.importKey) } && apiSplits.allSatisfy { matched.contains($0.importKey) }
+            : statementSplits.allSatisfy { match.claimed.contains($0.importKey) }
+                && apiSplits.allSatisfy { match.matched.contains($0.importKey) }
         return (report, splits)
     }
 }
