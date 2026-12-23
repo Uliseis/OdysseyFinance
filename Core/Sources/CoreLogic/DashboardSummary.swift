@@ -31,15 +31,48 @@ extension CoreLogic.Dashboard {
         public var totalNetWorth: Decimal { cashTotal + investmentValue + liabilities }
     }
 
+    public struct FlowPage: Equatable, Sendable {
+        public let months: [MonthlyFlow]
+        public let hasMore: Bool
+    }
+
+    // Income and expense month by month, newest first, back to the space's first transaction
+    // that isn't a transfer.
+    @MainActor
+    public static func flowHistory(
+        spaceId: UUID, defaultSpaceId: UUID, skipping: Int = 0, limit: Int, now: Date, cycle: Cycle, in ctx: ModelContext
+    ) throws -> FlowPage {
+        let accounts = try countedAccounts(spaceId: spaceId, defaultSpaceId: defaultSpaceId, in: ctx)
+        let accountIds = Set(accounts.map(\.id))
+        let first = try ctx.fetch(FetchDescriptor<Transaction>())
+            .filter { !$0.isTransfer && $0.account.map { accountIds.contains($0.id) } ?? false }
+            .map(\.bookedAt).min()
+        guard let first else { return FlowPage(months: [], hasMore: false) }
+
+        let oldest = cycleStart(first, cycle: cycle)
+        func reaches(_ offset: Int) -> Bool { cycleStart(now, cycle: cycle, offset: -offset) >= oldest }
+        let count = (skipping..<skipping + limit).prefix(while: reaches).count
+        guard count > 0 else { return FlowPage(months: [], hasMore: false) }
+        let flow = try monthlyCashFlow(
+            months: count, accountIds: accountIds, incomeAccountIds: incomeAccountIds(from: accounts),
+            now: cycleStart(now, cycle: cycle, offset: -skipping), cycle: cycle, in: ctx)
+        return FlowPage(months: flow.reversed(), hasMore: reaches(skipping + count))
+    }
+
+    @MainActor
+    private static func countedAccounts(spaceId: UUID, defaultSpaceId: UUID, in ctx: ModelContext) throws -> [Account] {
+        try ctx.fetch(FetchDescriptor<Account>()).filter {
+            CoreLogic.Spaces.contains($0, spaceId: spaceId, defaultSpaceId: defaultSpaceId)
+                && CoreLogic.AccountStatus.isCountedInCashNetWorth($0)
+        }
+    }
+
     // The Dashboard tab's figures for one space. nil when no counted account is in it.
     @MainActor
     public static func summary(
         spaceId: UUID, defaultSpaceId: UUID, months: Int, now: Date, cycle: Cycle, in ctx: ModelContext
     ) throws -> Summary? {
-        let inScope = try ctx.fetch(FetchDescriptor<Account>()).filter {
-            CoreLogic.Spaces.contains($0, spaceId: spaceId, defaultSpaceId: defaultSpaceId)
-                && CoreLogic.AccountStatus.isCountedInCashNetWorth($0)
-        }
+        let inScope = try countedAccounts(spaceId: spaceId, defaultSpaceId: defaultSpaceId, in: ctx)
         if inScope.isEmpty { return nil }
 
         // Valuation for investment groups, so an included investment account's row agrees

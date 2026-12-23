@@ -15,8 +15,9 @@ struct DashboardView: View {
     @AppStorage(CycleSettings.oneOffStartsKey) private var oneOffStarts = ""
     @State private var model: DashboardModel = .empty
 
+    private var scope: SpaceScope { SpaceScope.resolve(rawCurrentId: currentSpaceId, spaces: spaces) }
+
     private func reload() {
-        let scope = SpaceScope.resolve(rawCurrentId: currentSpaceId, spaces: spaces)
         model = DashboardModel.load(scope: scope, cycle: CycleSettings.current, in: ctx)
     }
 
@@ -43,7 +44,7 @@ struct DashboardView: View {
                         }
                         if !model.groups.isEmpty { GroupBreakdownSection(groups: model.groups, cashTotal: model.cashTotal) }
                         if model.cashFlow.contains(where: { $0.income != 0 || $0.expense != 0 }) {
-                            CashFlowSection(months: model.cashFlow)
+                            CashFlowSection(months: model.cashFlow, scope: scope)
                         }
                         if !model.topCategories.isEmpty { TopCategoriesSection(categories: model.topCategories) }
                         if !model.budgets.isEmpty { BudgetsSection(budgets: model.budgets) }
@@ -381,7 +382,7 @@ private struct GroupBreakdownSection: View {
 
 private struct CashFlowSection: View {
     let months: [DashboardModel.MonthBar]
-    @Environment(\.dynamicTypeSize) private var typeSize
+    let scope: SpaceScope
 
     private struct FlowPoint: Identifiable {
         let id = UUID()
@@ -427,30 +428,53 @@ private struct CashFlowSection: View {
         }
 
         Section {
-            // Rows label their own figures at accessibility sizes, where four columns don't fit.
-            if !typeSize.isAccessibilitySize {
-                HStack {
-                    Text("MONTH").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("INCOME").frame(maxWidth: .infinity, alignment: .trailing)
-                    Text("EXPENSE").frame(maxWidth: .infinity, alignment: .trailing)
-                    Text("NET").frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                .font(.caption2.weight(.semibold))
-                .tracking(0.5)
-                .foregroundStyle(.secondary)
-                .listRowSeparator(.hidden)
-            }
+            MonthFlowColumns()
 
             ForEach(months.reversed()) { m in
                 MonthFlowRow(month: m, isCurrent: m.id == months.last?.id)
             }
         } header: {
-            Text("By month").displaySectionHeader()
+            NavigationLink {
+                MonthHistoryView(scope: scope)
+            } label: {
+                HStack(spacing: Theme.Space.xs) {
+                    Text("By month").displaySectionHeader()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                // Section headers dim hierarchical styles inside a link.
+                .foregroundStyle(Color.primary)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows every month")
         }
     }
 }
 
-private struct MonthFlowRow: View {
+struct MonthFlowColumns: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // Rows label their own figures at accessibility sizes, where four columns don't fit.
+        if !typeSize.isAccessibilitySize {
+            HStack {
+                Text("MONTH").frame(maxWidth: .infinity, alignment: .leading)
+                Text("INCOME").frame(maxWidth: .infinity, alignment: .trailing)
+                Text("EXPENSE").frame(maxWidth: .infinity, alignment: .trailing)
+                Text("NET").frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .font(.caption2.weight(.semibold))
+            .tracking(0.5)
+            .foregroundStyle(.secondary)
+            .listRowSeparator(.hidden)
+        }
+    }
+}
+
+struct MonthFlowRow: View {
     let month: DashboardModel.MonthBar
     let isCurrent: Bool
     @Environment(\.dynamicTypeSize) private var typeSize

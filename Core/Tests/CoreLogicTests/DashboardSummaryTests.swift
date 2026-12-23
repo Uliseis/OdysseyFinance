@@ -48,6 +48,60 @@ final class DashboardSummaryTests: XCTestCase {
             in: try S.makeContext()), "no accounts ⇒ nil")
     }
 
+    func testFlowHistory_pagesJoinUpWithTheDashboard_andStopAtTheFirstTransaction() throws {
+        typealias D = CoreLogic.Dashboard
+        let ctx = try S.makeContext()
+        let home = S.makeSpace(ctx)
+        let other = AccountSpace(name: "Other", isDefault: false)
+        ctx.insert(other)
+        let account = S.makeAccount(ctx, name: "Checking", space: home)
+        let elsewhere = S.makeAccount(ctx, name: "Elsewhere", space: other)
+        // One expense a month for 30 months; the amount says which month it is.
+        for k in 0..<30 {
+            _ = S.makeTx(ctx, account: account, amount: Decimal(-(k + 1)), amountEur: Decimal(-(k + 1)), direction: .debit,
+                         bookedAt: D.monthStart(now, offset: -k).addingTimeInterval(9 * 86_400))
+        }
+        _ = S.makeTx(ctx, account: elsewhere, amount: -500, amountEur: -500, direction: .debit, bookedAt: D.monthStart(now, offset: -50))
+        try ctx.save()
+
+        let oneOff = D.monthStart(now, offset: -12).addingTimeInterval(11 * 86_400)
+        for cycle in [D.Cycle.calendarMonth, D.Cycle(startDay: 20), D.Cycle(startDay: 20, oneOffStarts: [oneOff])] {
+            var paged: [D.MonthlyFlow] = []
+            var pages = 0
+            while true {
+                let page = try D.flowHistory(spaceId: home.id, defaultSpaceId: home.id, skipping: paged.count, limit: 12,
+                                             now: now, cycle: cycle, in: ctx)
+                paged += page.months
+                pages += 1
+                if !page.hasMore || pages > 5 { break }
+            }
+            XCTAssertEqual(pages, 3)
+            let dashboard = try XCTUnwrap(D.summary(
+                spaceId: home.id, defaultSpaceId: home.id, months: paged.count, now: now, cycle: cycle, in: ctx)).flow
+            XCTAssertEqual(paged, dashboard.reversed(), "same months and figures as one long Dashboard run")
+            XCTAssertEqual(paged.reduce(0) { $0 + $1.expense }, 465, "every month once, none of the other space's")
+            XCTAssertEqual(paged.last?.expense, 30, "ends at the first transaction")
+        }
+    }
+
+    func testFlowHistory_exactlyOnePage_hasNoMore_andTransfersDontExtendIt() throws {
+        typealias D = CoreLogic.Dashboard
+        let ctx = try S.makeContext()
+        let home = S.makeSpace(ctx)
+        let account = S.makeAccount(ctx, name: "Checking", space: home)
+        func page() throws -> D.FlowPage {
+            try D.flowHistory(spaceId: home.id, defaultSpaceId: home.id, limit: 3, now: now, cycle: .calendarMonth, in: ctx)
+        }
+        XCTAssertEqual(try page(), D.FlowPage(months: [], hasMore: false), "nothing booked yet")
+
+        _ = S.makeTx(ctx, account: account, amount: -10, amountEur: -10, direction: .debit, bookedAt: D.monthStart(now, offset: -2))
+        let transfer = S.makeTx(ctx, account: account, amount: -99, amountEur: -99, direction: .debit, bookedAt: D.monthStart(now, offset: -8))
+        transfer.isTransfer = true
+        try ctx.save()
+        XCTAssertEqual(try page().months.map(\.expense), [0, 0, 10], "quiet months in between stay listed")
+        XCTAssertFalse(try page().hasMore)
+    }
+
     func testSpacesContains_defaultSpaceTakesSpacelessAccounts() throws {
         let ctx = try S.makeContext()
         let home = S.makeSpace(ctx)

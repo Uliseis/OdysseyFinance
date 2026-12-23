@@ -76,13 +76,7 @@ struct DashboardModel {
             )
         }
 
-        let formatter = cycle.startDay == 1 && !cycle.hasOneOffStarts ? monthFormatter : cycleFormatter
-        let cashFlow = summary.flow.map {
-            MonthBar(id: $0.monthStart,
-                     end: CoreLogic.Dashboard.cycleStart($0.monthStart, cycle: cycle, offset: 1),
-                     label: formatter.string(from: $0.monthStart),
-                     income: $0.income, expense: $0.expense)
-        }
+        let cashFlow = bars(summary.flow, cycle: cycle)
 
         let cats = (try? ctx.fetch(FetchDescriptor<CoreModel.Category>())) ?? []
         let catById = Dictionary(uniqueKeysWithValues: cats.map { ($0.id, $0) })
@@ -119,6 +113,16 @@ struct DashboardModel {
             groups: groups, cashFlow: cashFlow, topCategories: topCategories,
             budgets: budgets, hasAccounts: true
         )
+    }
+
+    static func bars(_ flow: [CoreLogic.Dashboard.MonthlyFlow], cycle: CoreLogic.Dashboard.Cycle) -> [MonthBar] {
+        let formatter = cycle.startDay == 1 && !cycle.hasOneOffStarts ? monthFormatter : cycleFormatter
+        return flow.map {
+            MonthBar(id: $0.monthStart,
+                     end: CoreLogic.Dashboard.cycleStart($0.monthStart, cycle: cycle, offset: 1),
+                     label: formatter.string(from: $0.monthStart),
+                     income: $0.income, expense: $0.expense)
+        }
     }
 
     private static let cycleFormatter: DateFormatter = {
