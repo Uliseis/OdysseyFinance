@@ -6,14 +6,12 @@ public enum ModelSnapshots {
 
     // MARK: - Connection
 
-    @MainActor
     public static func find(connection id: UUID, in ctx: ModelContext) -> Connection? {
         (try? ctx.fetch(FetchDescriptor<Connection>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: Connection) -> ConnectionSnapshot {
         ConnectionSnapshot(
             id: m.id, connector: m.connector,
@@ -27,7 +25,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: ConnectionSnapshot, to m: Connection) {
         m.connector = s.connector
         m.institutionId = s.institutionId
@@ -44,7 +41,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.updatedAt
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: ConnectionSnapshot, in ctx: ModelContext) -> Connection {
         if let existing = find(connection: s.id, in: ctx) {
             apply(s, to: existing)
@@ -66,14 +62,12 @@ public enum ModelSnapshots {
 
     // MARK: - AccountGroup
 
-    @MainActor
     public static func find(accountGroup id: UUID, in ctx: ModelContext) -> AccountGroup? {
         (try? ctx.fetch(FetchDescriptor<AccountGroup>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: AccountGroup) -> AccountGroupSnapshot {
         AccountGroupSnapshot(
             id: m.id, name: m.name, color: m.color, kind: m.kind,
@@ -81,14 +75,12 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: AccountGroupSnapshot, to m: AccountGroup) {
         m.name = s.name; m.color = s.color; m.kind = s.kind
         m.sortOrder = s.sortOrder
         m.createdAt = s.createdAt; m.updatedAt = s.updatedAt
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: AccountGroupSnapshot, in ctx: ModelContext) -> AccountGroup {
         if let existing = find(accountGroup: s.id, in: ctx) {
             apply(s, to: existing)
@@ -104,14 +96,12 @@ public enum ModelSnapshots {
 
     // MARK: - AccountSpace
 
-    @MainActor
     public static func find(accountSpace id: UUID, in ctx: ModelContext) -> AccountSpace? {
         (try? ctx.fetch(FetchDescriptor<AccountSpace>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: AccountSpace) -> AccountSpaceSnapshot {
         AccountSpaceSnapshot(
             id: m.id, name: m.name, color: m.color, isDefault: m.isDefault,
@@ -119,14 +109,12 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: AccountSpaceSnapshot, to m: AccountSpace) {
         m.name = s.name; m.color = s.color; m.isDefault = s.isDefault
         m.sortOrder = s.sortOrder; m.isBusiness = s.isBusiness
         m.createdAt = s.createdAt; m.updatedAt = s.updatedAt
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: AccountSpaceSnapshot, in ctx: ModelContext) -> AccountSpace {
         if let existing = find(accountSpace: s.id, in: ctx) {
             apply(s, to: existing)
@@ -142,14 +130,12 @@ public enum ModelSnapshots {
 
     // MARK: - Account
 
-    @MainActor
     public static func find(account id: UUID, in ctx: ModelContext) -> Account? {
         (try? ctx.fetch(FetchDescriptor<Account>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: Account) -> AccountSnapshot {
         AccountSnapshot(
             id: m.id,
@@ -174,7 +160,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: AccountSnapshot, to m: Account, in ctx: ModelContext) {
         m.connection = s.connectionId.flatMap { find(connection: $0, in: ctx) }
         m.group = s.groupId.flatMap { find(accountGroup: $0, in: ctx) }
@@ -204,7 +189,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.clock
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: AccountSnapshot, in ctx: ModelContext) -> Account {
         if let existing = find(account: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -223,14 +207,12 @@ public enum ModelSnapshots {
 
     // MARK: - Category
 
-    @MainActor
     public static func find(category id: UUID, in ctx: ModelContext) -> CoreModel.Category? {
         (try? ctx.fetch(FetchDescriptor<CoreModel.Category>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: CoreModel.Category) -> CategorySnapshot {
         CategorySnapshot(
             id: m.id, name: m.name, parentId: m.parent?.id,
@@ -239,7 +221,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: CategorySnapshot, to m: CoreModel.Category, in ctx: ModelContext) {
         m.name = s.name
         m.parent = s.parentId.flatMap { find(category: $0, in: ctx) }
@@ -250,7 +231,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.clock
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: CategorySnapshot, in ctx: ModelContext) -> CoreModel.Category {
         if let existing = find(category: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -267,14 +247,12 @@ public enum ModelSnapshots {
 
     // MARK: - CategoryRule
 
-    @MainActor
     public static func find(categoryRule id: UUID, in ctx: ModelContext) -> CategoryRule? {
         (try? ctx.fetch(FetchDescriptor<CategoryRule>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: CategoryRule) -> CategoryRuleSnapshot {
         CategoryRuleSnapshot(
             id: m.id, pattern: m.pattern, field: m.field, matchType: m.matchType,
@@ -283,7 +261,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: CategoryRuleSnapshot, to m: CategoryRule, in ctx: ModelContext) {
         m.pattern = s.pattern
         m.field = s.field
@@ -294,7 +271,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.clock
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: CategoryRuleSnapshot, in ctx: ModelContext) -> CategoryRule {
         if let existing = find(categoryRule: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -311,14 +287,12 @@ public enum ModelSnapshots {
 
     // MARK: - TransferRoute
 
-    @MainActor
     public static func find(transferRoute id: UUID, in ctx: ModelContext) -> TransferRoute? {
         (try? ctx.fetch(FetchDescriptor<TransferRoute>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: TransferRoute) -> TransferRouteSnapshot {
         TransferRouteSnapshot(
             id: m.id, pattern: m.pattern, field: m.field, matchType: m.matchType,
@@ -329,7 +303,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: TransferRouteSnapshot, to m: TransferRoute, in ctx: ModelContext) {
         m.pattern = s.pattern; m.field = s.field; m.matchType = s.matchType
         m.sourceAccount = s.sourceAccountId.flatMap { find(account: $0, in: ctx) }
@@ -338,7 +311,6 @@ public enum ModelSnapshots {
         m.createdAt = s.createdAt; m.updatedAt = s.updatedAt
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: TransferRouteSnapshot, in ctx: ModelContext) -> TransferRoute {
         if let existing = find(transferRoute: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -357,14 +329,12 @@ public enum ModelSnapshots {
 
     // MARK: - TransferGroup
 
-    @MainActor
     public static func find(transferGroup id: UUID, in ctx: ModelContext) -> TransferGroup? {
         (try? ctx.fetch(FetchDescriptor<TransferGroup>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: TransferGroup) -> TransferGroupSnapshot {
         TransferGroupSnapshot(
             id: m.id, pairedAt: m.pairedAt, routeId: m.route?.id,
@@ -372,7 +342,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: TransferGroupSnapshot, to m: TransferGroup, in ctx: ModelContext) {
         m.pairedAt = s.pairedAt
         m.route = s.routeId.flatMap { find(transferRoute: $0, in: ctx) }
@@ -380,7 +349,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.clock
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: TransferGroupSnapshot, in ctx: ModelContext) -> TransferGroup {
         if let existing = find(transferGroup: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -396,14 +364,12 @@ public enum ModelSnapshots {
 
     // MARK: - Budget
 
-    @MainActor
     public static func find(budget id: UUID, in ctx: ModelContext) -> Budget? {
         (try? ctx.fetch(FetchDescriptor<Budget>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: Budget) -> BudgetSnapshot {
         BudgetSnapshot(
             id: m.id, categoryId: m.category?.id,
@@ -413,7 +379,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: BudgetSnapshot, to m: Budget, in ctx: ModelContext) {
         m.category = s.categoryId.flatMap { find(category: $0, in: ctx) }
         m.amountEur = s.amountEur
@@ -424,7 +389,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.updatedAt
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: BudgetSnapshot, in ctx: ModelContext) -> Budget {
         if let existing = find(budget: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -442,21 +406,18 @@ public enum ModelSnapshots {
 
     // MARK: - FxRate
 
-    @MainActor
     public static func find(fxRate id: UUID, in ctx: ModelContext) -> FxRate? {
         (try? ctx.fetch(FetchDescriptor<FxRate>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func findFxRate(date: Date, currency: String, in ctx: ModelContext) -> FxRate? {
         (try? ctx.fetch(FetchDescriptor<FxRate>(
             predicate: #Predicate { $0.date == date && $0.currency == currency }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: FxRate) -> FxRateSnapshot {
         FxRateSnapshot(
             id: m.id, date: m.date, currency: m.currency, rate: m.rate,
@@ -464,7 +425,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: FxRateSnapshot, to m: FxRate) {
         m.date = s.date
         m.currency = s.currency
@@ -472,7 +432,6 @@ public enum ModelSnapshots {
         m.createdAt = s.createdAt
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: FxRateSnapshot, in ctx: ModelContext) -> FxRate {
         if let existing = find(fxRate: s.id, in: ctx) {
             apply(s, to: existing)
@@ -488,14 +447,12 @@ public enum ModelSnapshots {
 
     // MARK: - Transaction
 
-    @MainActor
     public static func find(transaction id: UUID, in ctx: ModelContext) -> Transaction? {
         (try? ctx.fetch(FetchDescriptor<Transaction>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func findTransaction(
         accountId: UUID, externalId: String, in ctx: ModelContext
     ) -> Transaction? {
@@ -506,7 +463,6 @@ public enum ModelSnapshots {
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: Transaction) -> TransactionSnapshot {
         TransactionSnapshot(
             id: m.id, accountId: m.account?.id,
@@ -527,7 +483,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: TransactionSnapshot, to m: Transaction, in ctx: ModelContext) {
         m.account = s.accountId.flatMap { find(account: $0, in: ctx) }
         m.externalId = s.externalId
@@ -552,7 +507,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.clock
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: TransactionSnapshot, in ctx: ModelContext) -> Transaction {
         if let existing = find(transaction: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -574,14 +528,12 @@ public enum ModelSnapshots {
 
     // MARK: - SharedExpenseGroup
 
-    @MainActor
     public static func find(sharedExpenseGroup id: UUID, in ctx: ModelContext) -> SharedExpenseGroup? {
         (try? ctx.fetch(FetchDescriptor<SharedExpenseGroup>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: SharedExpenseGroup) -> SharedExpenseGroupSnapshot {
         SharedExpenseGroupSnapshot(
             id: m.id, label: m.label, primaryTxId: m.primaryTx?.id,
@@ -590,7 +542,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: SharedExpenseGroupSnapshot, to m: SharedExpenseGroup, in ctx: ModelContext) {
         m.label = s.label
         m.primaryTx = s.primaryTxId.flatMap { find(transaction: $0, in: ctx) }
@@ -599,7 +550,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.updatedAt
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: SharedExpenseGroupSnapshot, in ctx: ModelContext) -> SharedExpenseGroup {
         if let existing = find(sharedExpenseGroup: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -617,14 +567,12 @@ public enum ModelSnapshots {
 
     // MARK: - PortfolioValuation
 
-    @MainActor
     public static func find(portfolioValuation id: UUID, in ctx: ModelContext) -> PortfolioValuation? {
         (try? ctx.fetch(FetchDescriptor<PortfolioValuation>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: PortfolioValuation) -> PortfolioValuationSnapshot {
         PortfolioValuationSnapshot(
             id: m.id, accountId: m.account?.id, asOf: m.asOf,
@@ -634,7 +582,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: PortfolioValuationSnapshot, to m: PortfolioValuation, in ctx: ModelContext) {
         m.account = s.accountId.flatMap { find(account: $0, in: ctx) }
         m.asOf = s.asOf
@@ -645,7 +592,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.updatedAt
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: PortfolioValuationSnapshot, in ctx: ModelContext) -> PortfolioValuation {
         if let existing = find(portfolioValuation: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -664,14 +610,12 @@ public enum ModelSnapshots {
 
     // MARK: - FundTrade
 
-    @MainActor
     public static func find(fundTrade id: UUID, in ctx: ModelContext) -> FundTrade? {
         (try? ctx.fetch(FetchDescriptor<FundTrade>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: FundTrade) -> FundTradeSnapshot {
         FundTradeSnapshot(
             id: m.id, accountId: m.account?.id,
@@ -682,7 +626,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: FundTradeSnapshot, to m: FundTrade, in ctx: ModelContext) {
         m.account = s.accountId.flatMap { find(account: $0, in: ctx) }
         m.isin = s.isin
@@ -696,7 +639,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.updatedAt
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: FundTradeSnapshot, in ctx: ModelContext) -> FundTrade {
         if let existing = find(fundTrade: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -716,14 +658,12 @@ public enum ModelSnapshots {
 
     // MARK: - BrokerEvent
 
-    @MainActor
     public static func find(brokerEvent id: UUID, in ctx: ModelContext) -> BrokerEvent? {
         (try? ctx.fetch(FetchDescriptor<BrokerEvent>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: BrokerEvent) -> BrokerEventSnapshot {
         BrokerEventSnapshot(
             id: m.id, accountId: m.account?.id,
@@ -739,7 +679,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: BrokerEventSnapshot, to m: BrokerEvent, in ctx: ModelContext) {
         m.account = s.accountId.flatMap { find(account: $0, in: ctx) }
         m.kind = s.kind
@@ -765,7 +704,6 @@ public enum ModelSnapshots {
         m.updatedAt = s.updatedAt
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: BrokerEventSnapshot, in ctx: ModelContext) -> BrokerEvent {
         if let existing = find(brokerEvent: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)
@@ -785,14 +723,12 @@ public enum ModelSnapshots {
 
     // MARK: - SyncRun
 
-    @MainActor
     public static func find(syncRun id: UUID, in ctx: ModelContext) -> SyncRun? {
         (try? ctx.fetch(FetchDescriptor<SyncRun>(
             predicate: #Predicate { $0.id == id }
         )))?.first
     }
 
-    @MainActor
     public static func snapshot(_ m: SyncRun) -> SyncRunSnapshot {
         SyncRunSnapshot(
             id: m.id, connector: m.connector,
@@ -803,7 +739,6 @@ public enum ModelSnapshots {
         )
     }
 
-    @MainActor
     public static func apply(_ s: SyncRunSnapshot, to m: SyncRun, in ctx: ModelContext) {
         m.connector = s.connector
         m.connection = s.connectionId.flatMap { find(connection: $0, in: ctx) }
@@ -815,7 +750,6 @@ public enum ModelSnapshots {
         m.rawJSON = s.rawJSON
     }
 
-    @MainActor
     public static func insertOrUpdate(_ s: SyncRunSnapshot, in ctx: ModelContext) -> SyncRun {
         if let existing = find(syncRun: s.id, in: ctx) {
             apply(s, to: existing, in: ctx)

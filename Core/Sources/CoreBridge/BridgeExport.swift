@@ -11,7 +11,7 @@ public enum BridgeExport {
     // `redact` is for the file that leaves the phone: no session id or tokens, and bank
     // payloads shrink to a BankDetail. rawJSON the app wrote itself (the pension split marker
     // on internal transfers, read by Automations.splitSource) is kept so previews stay exact.
-    @MainActor
+    // Runs wherever `ctx` lives: seconds of work on a full history, so off the main thread.
     public static func make(
         in ctx: ModelContext, appState: BridgeAppState, redact: Bool, now: Date = .now
     ) throws -> BridgeSnapshot {

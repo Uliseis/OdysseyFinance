@@ -26,18 +26,16 @@ extension CoreLogic {
         public static func computeEurBalances(
             _ rows: [Account], in ctx: ModelContext
         ) throws -> [UUID: Decimal] {
-            let byAccount = transactionsByAccount(for: rows, in: ctx)
             var out: [UUID: Decimal] = [:]
             for a in rows {
                 let rate = try rateFor(a.currency, in: ctx)
                 guard rate != 0 else { out[a.id] = 0; continue }
-                let txs = byAccount[a.id] ?? []
                 if hasAnchor(a), let since = a.balanceAnchorAt {
                     let anchor = (a.balanceAnchor ?? 0) / rate
-                    out[a.id] = anchor + sumEur(txs, since: since)
+                    out[a.id] = anchor + sumEur(a, since: since, in: ctx)
                 } else if isManual(a) {
                     let opening = (a.manualOpeningBalance ?? 0) / rate
-                    out[a.id] = opening + sumEur(txs, since: nil)
+                    out[a.id] = opening + sumEur(a, in: ctx)
                 } else {
                     out[a.id] = (a.balance ?? 0) / rate
                 }
@@ -68,14 +66,12 @@ extension CoreLogic {
         public static func computeNativeBalances(
             _ rows: [Account], in ctx: ModelContext
         ) -> [UUID: Decimal] {
-            let byAccount = transactionsByAccount(for: rows, in: ctx)
             var out: [UUID: Decimal] = [:]
             for a in rows {
-                let txs = byAccount[a.id] ?? []
                 if hasAnchor(a), let since = a.balanceAnchorAt {
-                    out[a.id] = (a.balanceAnchor ?? 0) + sumNative(txs, since: since)
+                    out[a.id] = (a.balanceAnchor ?? 0) + sumNative(a, since: since, in: ctx)
                 } else if isManual(a) {
-                    out[a.id] = (a.manualOpeningBalance ?? 0) + sumNative(txs, since: nil)
+                    out[a.id] = (a.manualOpeningBalance ?? 0) + sumNative(a, in: ctx)
                 } else if let balance = a.balance {
                     out[a.id] = balance
                 }
@@ -85,32 +81,26 @@ extension CoreLogic {
 
         // MARK: - Helpers
 
+        // Asked per account that is summed, so accounts showing the bank's balance load nothing.
         @MainActor
-        private static func transactionsByAccount(
-            for rows: [Account], in ctx: ModelContext
-        ) -> [UUID: [Transaction]] {
-            let ids = Set(rows.map { $0.id })
-            let all = (try? ctx.fetch(FetchDescriptor<Transaction>())) ?? []
-            var byAccount: [UUID: [Transaction]] = [:]
-            for tx in all {
-                guard let aid = tx.account?.id, ids.contains(aid) else { continue }
-                byAccount[aid, default: []].append(tx)
-            }
-            return byAccount
+        private static func ledger(
+            _ account: Account, since: Date, in ctx: ModelContext
+        ) -> [Transaction] {
+            let id = account.id
+            var rows = FetchDescriptor<Transaction>(
+                predicate: #Predicate { $0.account?.id == id && $0.bookedAt >= since })
+            rows.propertiesToFetch = [\.amount, \.amountEur]
+            return (try? ctx.fetch(rows)) ?? []
         }
 
-        private static func sumEur(_ txs: [Transaction], since: Date?) -> Decimal {
-            txs.reduce(Decimal(0)) { acc, tx in
-                if let since, tx.bookedAt < since { return acc }
-                return acc + (tx.amountEur ?? 0)
-            }
+        @MainActor
+        private static func sumEur(_ a: Account, since: Date = .distantPast, in ctx: ModelContext) -> Decimal {
+            ledger(a, since: since, in: ctx).reduce(Decimal(0)) { $0 + ($1.amountEur ?? 0) }
         }
 
-        private static func sumNative(_ txs: [Transaction], since: Date?) -> Decimal {
-            txs.reduce(Decimal(0)) { acc, tx in
-                if let since, tx.bookedAt < since { return acc }
-                return acc + tx.amount
-            }
+        @MainActor
+        private static func sumNative(_ a: Account, since: Date = .distantPast, in ctx: ModelContext) -> Decimal {
+            ledger(a, since: since, in: ctx).reduce(Decimal(0)) { $0 + $1.amount }
         }
     }
 }

@@ -83,4 +83,17 @@ final class AccountsBalanceTests: XCTestCase {
         let m = A.computeNativeBalances([a], in: ctx)
         XCTAssertEqual(m[a.id], 140)
     }
+
+    func testAnchorCountsItsOwnInstantAndOnlyItsOwnAccount() throws {
+        let ctx = try S.makeContext()
+        let a = S.makeAccount(ctx, name: "Cash"), other = S.makeAccount(ctx, name: "Other")
+        let at = day(2026, 6, 10)
+        a.balanceAnchor = 100
+        a.balanceAnchorAt = at
+        _ = S.makeTx(ctx, account: a, amount: -1, amountEur: -1, direction: .debit, bookedAt: at.addingTimeInterval(-1))
+        _ = S.makeTx(ctx, account: a, amount: -10, amountEur: -10, direction: .debit, bookedAt: at)
+        _ = S.makeTx(ctx, account: other, amount: -40, amountEur: -40, direction: .debit, bookedAt: at)
+        XCTAssertEqual(try A.computeEurBalances([a], in: ctx)[a.id], 90)
+        XCTAssertEqual(A.computeNativeBalances([a], in: ctx)[a.id], 90)
+    }
 }

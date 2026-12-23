@@ -346,5 +346,33 @@ final class DashboardTests: XCTestCase {
             cycle: strict20, in: ctx)
         XCTAssertEqual(flow.map(\.expense), [0, 0, 100], "July attribution ⇒ the cycle from 20 Jul")
     }
-}
 
+    // MARK: - the window the store filters by
+
+    func testCashFlowWindowIncludesItsFirstInstantAndNothingOutside() throws {
+        let ctx = try S.makeContext()
+        let a = S.makeAccount(ctx, name: "Checking")
+        let start = D.monthStart(now2606, offset: -1), end = D.monthStart(now2606, offset: 1)
+        for (date, amount) in [(start.addingTimeInterval(-1), 1), (start, 10), (D.monthStart(now2606), 100),
+                               (end.addingTimeInterval(-1), 1000), (end, 10_000)] {
+            _ = S.makeTx(ctx, account: a, amount: -Decimal(amount), amountEur: -Decimal(amount),
+                         direction: .debit, bookedAt: date)
+        }
+        let flow = try D.monthlyCashFlow(
+            months: 2, accountIds: [a.id], incomeAccountIds: [a.id], now: now2606, in: ctx)
+        XCTAssertEqual(flow.map(\.expense), [10, 1100])
+        XCTAssertEqual(try D.categoryBreakdown(accountIds: [a.id], now: now2606, in: ctx).map(\.total), [1100])
+    }
+
+    func testCashFlowFollowsAMovedCycleStart() throws {
+        let ctx = try S.makeContext()
+        let a = S.makeAccount(ctx, name: "Checking")
+        let moved = day(2026, 6, 17).addingTimeInterval(-12 * 3600)
+        let cycle = D.Cycle(startDay: 20, startsEarlyOnWeekends: false, oneOffStarts: [moved])
+        _ = S.makeTx(ctx, account: a, amount: -5, amountEur: -5, direction: .debit, bookedAt: moved.addingTimeInterval(-1))
+        _ = S.makeTx(ctx, account: a, amount: -7, amountEur: -7, direction: .debit, bookedAt: moved)
+        let flow = try D.monthlyCashFlow(
+            months: 2, accountIds: [a.id], incomeAccountIds: [a.id], now: day(2026, 6, 25), cycle: cycle, in: ctx)
+        XCTAssertEqual(flow.map(\.expense), [5, 7])
+    }
+}

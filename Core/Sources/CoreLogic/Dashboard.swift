@@ -143,18 +143,16 @@ extension CoreLogic {
             in ctx: ModelContext
         ) throws -> [MonthlyFlow] {
             let buckets = (0..<months).map { cycleStart(now, cycle: cycle, offset: -($0)) }
-            let bucketSet = Set(buckets)
+            guard let lower = buckets.last else { return [] }
+            let upper = cycleStart(now, cycle: cycle, offset: 1)
             var income: [Date: Decimal] = [:]
             var directExpense: [Date: Decimal] = [:]
             var groupNet: [Date: Decimal] = [:]
 
             if !accountIds.isEmpty {
-                let txs = try ctx.fetch(FetchDescriptor<Transaction>())
-                for tx in txs {
-                    guard let aid = tx.account?.id, accountIds.contains(aid) else { continue }
-                    if tx.isTransfer || tx.sharedExpenseGroup != nil { continue }
-                    let m = cycleStart(tx.bookedAt, cycle: cycle)
-                    guard bucketSet.contains(m) else { continue }
+                for tx in try ownTransactions(from: lower, to: upper, in: ctx) {
+                    guard let aid = tx.account?.id, accountIds.contains(aid),
+                          let m = buckets.first(where: { $0 <= tx.bookedAt }) else { continue }
                     switch tx.direction {
                     case .debit:
                         directExpense[m, default: 0] += tx.amountEur ?? 0
@@ -171,7 +169,7 @@ extension CoreLogic {
                 let groups = try ctx.fetch(FetchDescriptor<SharedExpenseGroup>())
                 for g in groups {
                     let m = cycleStart(of: g, cycle: cycle)
-                    guard bucketSet.contains(m) else { continue }
+                    guard buckets.contains(m) else { continue }
                     for member in g.members {
                         guard let aid = member.account?.id, accountIds.contains(aid) else { continue }
                         groupNet[m, default: 0] += -(member.amountEur ?? 0)
@@ -188,6 +186,15 @@ extension CoreLogic {
             }
         }
 
+        // Rows that count on their own: not transfers, not members of a shared expense. The store
+        // picks the dates, since loading every row on each reload froze the Dashboard.
+        @MainActor
+        private static func ownTransactions(from start: Date, to end: Date, in ctx: ModelContext) throws -> [Transaction] {
+            try ctx.fetch(FetchDescriptor<Transaction>(predicate: #Predicate {
+                $0.bookedAt >= start && $0.bookedAt < end && !$0.isTransfer && $0.sharedExpenseGroup == nil
+            }))
+        }
+
         // This month's debit spend per category, net of refunds, sorted by total descending.
         @MainActor
         public static func categoryBreakdown(
@@ -201,12 +208,9 @@ extension CoreLogic {
             let end = cycleStart(now, cycle: cycle, offset: 1)
             var totals: [UUID?: Decimal] = [:]
 
-            let txs = try ctx.fetch(FetchDescriptor<Transaction>())
-            for tx in txs {
+            for tx in try ownTransactions(from: start, to: end, in: ctx) {
                 guard let aid = tx.account?.id, accountIds.contains(aid) else { continue }
-                if tx.isTransfer || tx.sharedExpenseGroup != nil { continue }
                 if tx.direction != .debit && (tx.category == nil || tx.category?.kind == "income") { continue }
-                if tx.bookedAt < start || tx.bookedAt >= end { continue }
                 totals[tx.category?.id, default: 0] -= tx.amountEur ?? 0
             }
 
