@@ -4,7 +4,7 @@ import CoreModel
 
 extension CoreLogic {
     public enum SharedExpenses {
-        public static let reimbursementWindowDays = 60
+        public static let reimbursementWindowDays = 120
         public static let overcoverageEpsilon: Decimal = Decimal(string: "0.001")!
 
         public enum Error: Swift.Error, Equatable, Sendable {
@@ -401,7 +401,7 @@ extension CoreLogic {
                 let d = (tx.transactionDescription ?? "").lowercased()
                 return cp.contains(n) || d.contains(n)
             }
-            return filtered.prefix(limit).map { tx in
+            return nearest(limit, to: primary.bookedAt, in: filtered).map { tx in
                 CandidateReimbursement(
                     id: tx.id,
                     bookedAt: tx.bookedAt,
@@ -444,7 +444,7 @@ extension CoreLogic {
                 let d = (tx.transactionDescription ?? "").lowercased()
                 return cp.contains(n) || d.contains(n)
             }
-            let rows = Array(filtered.prefix(limit))
+            let rows = nearest(limit, to: credit.bookedAt, in: filtered)
 
             // Per-group existing-reimbursed totals
             let groupedIds = rows.compactMap { $0.sharedExpenseGroup?.id }
@@ -480,6 +480,13 @@ extension CoreLogic {
 
         private static func windowSeconds() -> TimeInterval {
             Double(reimbursementWindowDays) * 86_400
+        }
+
+        // Newest first, but the ones left out are the furthest away, not the oldest.
+        private static func nearest(_ limit: Int, to date: Date, in rows: some Sequence<Transaction>) -> [Transaction] {
+            rows.sorted { abs($0.bookedAt.timeIntervalSince(date)) < abs($1.bookedAt.timeIntervalSince(date)) }
+                .prefix(limit)
+                .sorted { $0.bookedAt > $1.bookedAt }
         }
 
         private static func withinWindow(_ a: Date, _ b: Date) -> Bool {
