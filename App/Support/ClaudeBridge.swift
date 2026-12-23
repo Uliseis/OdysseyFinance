@@ -10,6 +10,7 @@ import CoreBridge
 enum ClaudeBridge {
     static let containerId = "iCloud.com.uliseis.odysseyfinance"
     @MainActor private static var lastExport = Date.distantPast
+    @MainActor private static var exporting: Task<Bool, Error>?
 
     // nil when iCloud Drive is off. The container lookup can block, so it never runs on main.
     static func root() async -> URL? {
@@ -42,17 +43,25 @@ enum ClaudeBridge {
             print("[ClaudeBridge] no iCloud Drive container; snapshot skipped")
             return
         }
-        do {
-            let snapshot = try BridgeExport.make(in: ctx, appState: appState, redact: true)
+        let container = ctx.container
+        let state = appState
+        let previous = exporting
+        // Built on a context of its own, off the main thread, from what is saved. One at a time,
+        // so an older snapshot can't land last.
+        let export = Task.detached(priority: .utility) {
+            _ = await previous?.result
+            let snapshot = try BridgeExport.make(in: ModelContext(container), appState: state, redact: true)
             let url = root.appending(path: "snapshot.json")
-            let wrote = try await Task.detached(priority: .utility) {
-                // Only the phone writes this file, so a plain read is safe; missing means write.
-                let old = try? BridgeCoding.decoder().decode(BridgeSnapshot.self, from: Data(contentsOf: url))
-                guard snapshot.needsWrite(over: old) else { return false }
-                try write(try BridgeCoding.encoder().encode(snapshot), to: url)
-                return true
-            }.value
-            print(wrote ? "[ClaudeBridge] snapshot written to \(url.path)" : "[ClaudeBridge] snapshot unchanged; not rewritten")
+            // Only the phone writes this file, so a plain read is safe; missing means write.
+            let old = try? BridgeCoding.decoder().decode(BridgeSnapshot.self, from: Data(contentsOf: url))
+            guard snapshot.needsWrite(over: old) else { return false }
+            try write(try BridgeCoding.encoder().encode(snapshot), to: url)
+            return true
+        }
+        exporting = export
+        do {
+            let wrote = try await export.value
+            print(wrote ? "[ClaudeBridge] snapshot written" : "[ClaudeBridge] snapshot unchanged; not rewritten")
         } catch {
             print("[ClaudeBridge] snapshot export failed: \(error)")
         }

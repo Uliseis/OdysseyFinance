@@ -44,10 +44,12 @@ extension CoreLogic.Dashboard {
     ) throws -> FlowPage {
         let accounts = try countedAccounts(spaceId: spaceId, defaultSpaceId: defaultSpaceId, in: ctx)
         let accountIds = Set(accounts.map(\.id))
-        let first = try ctx.fetch(FetchDescriptor<Transaction>())
-            .filter { !$0.isTransfer && $0.account.map { accountIds.contains($0.id) } ?? false }
-            .map(\.bookedAt).min()
-        guard let first else { return FlowPage(months: [], hasMore: false) }
+        let ids = Array(accountIds)
+        var oldestRow = FetchDescriptor<Transaction>(
+            predicate: #Predicate { !$0.isTransfer && ($0.account.flatMap { ids.contains($0.id) } ?? false) },
+            sortBy: [SortDescriptor(\.bookedAt)])
+        oldestRow.fetchLimit = 1
+        guard let first = try ctx.fetch(oldestRow).first?.bookedAt else { return FlowPage(months: [], hasMore: false) }
 
         let oldest = cycleStart(first, cycle: cycle)
         func reaches(_ offset: Int) -> Bool { cycleStart(now, cycle: cycle, offset: -offset) >= oldest }

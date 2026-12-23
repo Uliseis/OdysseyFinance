@@ -23,6 +23,17 @@ final class BridgeSnapshotTests: XCTestCase {
         XCTAssertEqual(try export(replica.context, redact: false).normalized(), original.normalized())
     }
 
+    func test_exportOnABackgroundContext_matchesTheMainOne() async throws {
+        let f = try BridgeFixture()
+        try f.ctx.save()
+        let expected = try export(f.ctx, redact: true).normalized()
+        let container = f.ctx.container, state = BridgeFixture.appState, now = BridgeFixture.now
+        let built = try await Task.detached {
+            try BridgeExport.make(in: ModelContext(container), appState: state, redact: true, now: now)
+        }.value
+        XCTAssertEqual(built.normalized(), expected)
+    }
+
     func test_brokerEvents_keepTenDecimalUnitsThroughJSONAndReplica() throws {
         let f = try BridgeFixture()
         let data = try BridgeCoding.encoder().encode(export(f.ctx, redact: true))

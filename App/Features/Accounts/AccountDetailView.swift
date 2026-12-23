@@ -8,9 +8,7 @@ import CoreLogic
 // the edit form, which meant there was no way to see what was actually in an account.
 struct AccountDetailView: View {
     let account: Account
-    @Query(sort: [SortDescriptor(\CoreModel.Transaction.bookedAt, order: .reverse),
-                  SortDescriptor(\CoreModel.Transaction.createdAt, order: .reverse)])
-    private var allTx: [CoreModel.Transaction]
+    @Query private var storedTx: [CoreModel.Transaction]
     @Environment(\.modelContext) private var ctx
     @State private var search = ""
     @State private var editing: AccountEdit?
@@ -28,6 +26,15 @@ struct AccountDetailView: View {
     @State private var importingFunds = false
     private static let pageSize = 100
 
+    init(account: Account) {
+        self.account = account
+        // Not account.id: reading a stored attribute traps once the account is deleted.
+        let id = account.persistentModelID
+        _storedTx = Query(
+            filter: #Predicate { $0.account?.persistentModelID == id && $0.routedFromTx == nil },
+            sort: [SortDescriptor(\.bookedAt, order: .reverse), SortDescriptor(\.createdAt, order: .reverse)])
+    }
+
     private var accountIsLive: Bool { account.modelContext != nil && !account.isDeleted }
     private var isManual: Bool { accountIsLive && CoreLogic.Accounts.isManual(account) }
     private var isInvestment: Bool { accountIsLive && account.group?.kind == .investment }
@@ -40,9 +47,7 @@ struct AccountDetailView: View {
     }
 
     private var accountTx: [CoreModel.Transaction] {
-        guard accountIsLive else { return [] }
-        let id = account.id
-        return allTx.filter { $0.account?.id == id && $0.routedFromTx == nil }
+        accountIsLive ? storedTx : []
     }
 
     private var rows: [CoreModel.Transaction] {
@@ -66,6 +71,9 @@ struct AccountDetailView: View {
     }
 
     var body: some View {
+        // Read once per redraw: each is worked out from the account's whole history.
+        let rows = rows
+        let recurring = search.isEmpty ? recurring : []
         List {
             Section {
                 AccountDetailHeader(account: account, balance: nativeBalance,
@@ -75,8 +83,8 @@ struct AccountDetailView: View {
             if showsFunds {
                 FundsSection(holdings: funds, onImport: account.archived ? nil : { importingFunds = true })
             }
-            if !recurring.isEmpty, search.isEmpty {
-                recurringSection
+            if !recurring.isEmpty {
+                recurringSection(recurring)
             }
             Section("Transactions") {
                 ForEach(rows.prefix(visibleLimit)) { tx in
@@ -163,7 +171,7 @@ struct AccountDetailView: View {
         }
     }
 
-    private var recurringSection: some View {
+    private func recurringSection(_ recurring: [CoreLogic.Recurring.Item]) -> some View {
         Section {
             ForEach(recurring) { item in
                 let pinned = accountPins.contains { $0.key == item.key }
