@@ -6,6 +6,7 @@ extension CoreLogic {
     // positive in Importe; the app stores debits negative.
     public enum AmexCSV {
         static let requiredColumns = ["Fecha", "Descripción", "Importe", "Referencia"]
+        static let directDebit = "RECIBO ENVIADO A SU BANCO."
 
         static func parse(_ records: [[String]]) throws -> StatementCSV.Parsed {
             var records = records

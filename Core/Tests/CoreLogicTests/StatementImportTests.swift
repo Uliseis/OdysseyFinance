@@ -133,4 +133,51 @@ final class StatementImportTests: XCTestCase {
         XCTAssertEqual(again.matchedManual, 0)
         XCTAssertEqual(try ctx.fetchCount(FetchDescriptor<Transaction>()), 4)
     }
+
+    private let amexDebit = """
+    Fecha,Descripción,Importe,Referencia
+    16/03/2026,EXAMPLE STORE,"-10,00",'REF3'
+    21/03/2026,RECIBO ENVIADO A SU BANCO.,"-300,00",'REF4'
+    """
+
+    func testAmexSkipsTheDirectDebitARouteBooksWheneverItLands() throws {
+        let ctx = try S.makeContext()
+        let space = S.makeSpace(ctx)
+        let card = try CoreLogic.Accounts.createManual(
+            name: "Charge Card", institution: "American Express", currency: "EUR", space: space, in: ctx)
+        let bank = try CoreLogic.Accounts.createManual(
+            name: "Bank", institution: "Bank", currency: "EUR", space: space, in: ctx)
+        ctx.insert(TransferRoute(pattern: "AMERICAN EXPRESS", sourceAccount: bank, targetAccount: card, direction: .debit))
+        try ctx.save()
+
+        // Imported before the bank debit lands, then again after it.
+        let early = try CoreLogic.StatementImport.importCSV(amexDebit, into: card, in: ctx)
+        XCTAssertEqual(early.skippedTransfers, 1)
+        XCTAssertEqual(early.inserted, 1)
+
+        _ = S.makeTx(ctx, account: card, amount: 300, direction: .credit, bookedAt: date("2026-03-30T08:00:00Z"),
+                     externalId: CoreLogic.TransferRoutes.mirrorExternalId(UUID()))
+        try ctx.save()
+        let late = try CoreLogic.StatementImport.importCSV(amexDebit, into: card, in: ctx)
+        XCTAssertEqual(late.skippedTransfers, 1)
+        XCTAssertEqual(late.inserted, 0)
+        XCTAssertEqual(CoreLogic.Accounts.computeNativeBalances([card], in: ctx)[card.id], 310)
+    }
+
+    func testAmexKeepsTheDirectDebitWhenNoRouteBooksIt() throws {
+        let ctx = try S.makeContext()
+        let space = S.makeSpace(ctx)
+        let card = try CoreLogic.Accounts.createManual(
+            name: "Charge Card", institution: "American Express", currency: "EUR", space: space, in: ctx)
+        let bank = try CoreLogic.Accounts.createManual(
+            name: "Bank", institution: "Bank", currency: "EUR", space: space, in: ctx)
+        ctx.insert(TransferRoute(pattern: "AMERICAN EXPRESS", sourceAccount: bank, targetAccount: card,
+                                 direction: .debit, enabled: false))
+        try ctx.save()
+
+        let summary = try CoreLogic.StatementImport.importCSV(amexDebit, into: card, in: ctx)
+
+        XCTAssertEqual(summary.skippedTransfers, 0)
+        XCTAssertEqual(summary.inserted, 2)
+    }
 }

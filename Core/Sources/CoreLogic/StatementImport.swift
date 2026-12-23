@@ -66,9 +66,17 @@ extension CoreLogic {
             for row in parsed.rows {
                 if known.contains(row.externalId) { summary.skippedDuplicate += 1 } else { fresh.append(row) }
             }
-            // Revolut flags its top-ups by type. Amex rows have no type, so a card payment is
-            // recognised by the mirror leg the paying bank's transfer route already booked here.
+            // Revolut flags its top-ups by type. Amex rows have no type. Its direct debit is dated
+            // days before the bank takes it, so with a route paying this card the row is the
+            // route's to book. Any other payment is recognised by a mirror already here.
             if parsed.format == .amex {
+                if try ctx.fetch(FetchDescriptor<TransferRoute>()).contains(where: {
+                    $0.enabled && $0.targetAccount?.id == accountId
+                }) {
+                    let count = fresh.count
+                    fresh.removeAll { $0.amount > 0 && $0.description == AmexCSV.directDebit }
+                    summary.skippedTransfers += count - fresh.count
+                }
                 var mirrors = existing.filter { $0.amount > 0 && $0.externalId.hasPrefix(TransferRoutes.mirrorPrefix) }
                 fresh.removeAll { row in
                     guard row.amount > 0, let m = mirrors.firstIndex(where: {
