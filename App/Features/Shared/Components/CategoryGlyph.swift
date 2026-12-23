@@ -35,6 +35,13 @@ enum CategoryGlyph {
         ("taxes", "building.columns"),
         ("debt", "creditcard"),
         ("salary", "banknote"),
+        ("sales", "chart.line.uptrend.xyaxis"),
+        ("capital", "eurosign.circle"),
+        ("software", "cloud"),
+        ("marketing", "megaphone"),
+        ("equipment", "laptopcomputer"),
+        ("professional", "briefcase"),
+        ("phone", "wifi"),
         ("income", "arrow.down.circle"),
         ("fee", "percent"),
     ]
