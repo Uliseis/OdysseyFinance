@@ -14,12 +14,12 @@ Native iOS personal finance app (SwiftUI, SwiftData, CloudKit) for a single user
 - Importer tests: `swift test --package-path Tools/ImportFromPostgres`
 - Claude MCP server tests: `swift test --package-path Tools/OdysseyMCP`; build with `swift build -c release --package-path Tools/OdysseyMCP` and register with `claude mcp add odyssey -- "$PWD/Tools/OdysseyMCP/.build/release/OdysseyMCP"`
 - Mac bridge helper, which keeps the bridge folder syncing on the Mac (D15): `xcodebuild -project OdysseyFinance.xcodeproj -scheme OdysseyBridgeHelper -configuration Release -derivedDataPath build/DerivedData.noindex -allowProvisioningUpdates build`, then copy `build/DerivedData.noindex/Build/Products/Release/OdysseyBridgeHelper.app` to `~/Applications` and open it once (needs Xcode signed in to the team)
-- iOS build (`swift test` doesn't compile `App/` or iOS-only `CoreSync` code, so run this too): `xcodebuild -project OdysseyFinance.xcodeproj -scheme OdysseyFinance -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData.noindex build CODE_SIGNING_ALLOWED=NO`
+- iOS build (neither `swift test` nor CI compiles `App/` or iOS-only `CoreSync` code, so run this before every merge): `xcodebuild -project OdysseyFinance.xcodeproj -scheme OdysseyFinance -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData.noindex build CODE_SIGNING_ALLOWED=NO`
 - Device build: same command with `-destination 'generic/platform=iOS' -allowProvisioningUpdates`
 - Repo guards: `scripts/check-repo.sh [base-ref]`
 - App icon: `python3 design/app-icon/make_icon.py` (needs `rsvg-convert` and Pillow)
 
-CI (`.github/workflows/ci.yml`) runs the guards, both test suites and the iOS build, and reports them as one aggregate `CI` check.
+CI (`.github/workflows/ci.yml`) runs the guards and the test suites, and reports them as one aggregate `CI` check.
 
 ## Layout
 - `App/`: the SwiftUI target only. `Features/<Feature>/` views, `Intents/` App Intents, `Support/` theme, gates and runners. Besides `App.swift`, top-level `App/*.swift` files are `#if DEBUG` one-shot tools.

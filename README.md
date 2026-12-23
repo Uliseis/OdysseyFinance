@@ -139,7 +139,7 @@ swift test --package-path Tools/ImportFromPostgres # migration tool
 scripts/check-repo.sh                              # repository guards
 ```
 
-CI runs all three, plus an iOS simulator build.
+CI runs all three. It doesn't build the iOS app: build that locally before merging.
 
 The Core package has **440+ tests**, covering FX, categorisation, transfers and their invariants, shared expenses, investments, budgets, recurring detection, statement import, Enable Banking request signing and decoding, and the CloudKit record coding, conflict resolution and pull/push pipelines. All fixtures are synthetic.
 
