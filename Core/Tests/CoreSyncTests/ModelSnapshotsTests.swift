@@ -127,4 +127,15 @@ final class ModelSnapshotsTests: XCTestCase {
         XCTAssertNil(ModelSnapshots.find(transaction: UUID(), in: ctx))
         XCTAssertNil(ModelSnapshots.find(account: UUID(), in: ctx))
     }
+
+    func test_category_carriesBusinessBothWays() throws {
+        let ctx = try makeContext()
+        let snap = Build.category()
+        let category = ModelSnapshots.insertOrUpdate(snap, in: ctx)
+        XCTAssertEqual(category.isBusiness, true)
+        XCTAssertEqual(ModelSnapshots.snapshot(category), snap)
+        category.isBusiness = nil
+        ModelSnapshots.apply(snap, to: category, in: ctx)
+        XCTAssertEqual(category.isBusiness, true)
+    }
 }

@@ -257,6 +257,9 @@ public final class Category {
     public var parent: Category?
     public var kind: String
     public var color: String?
+    // Business categories, and the rules that file into them, only serve business spaces;
+    // the rest (nil) only serve the other ones.
+    public var isBusiness: Bool?
     public var createdAt: Date
     // Last-modified clock for LWW sync. Bumped by CoreLogic mutations via touch().
     public var updatedAt: Date
@@ -279,6 +282,7 @@ public final class Category {
         parent: Category? = nil,
         kind: String = "expense",
         color: String? = nil,
+        isBusiness: Bool? = nil,
         createdAt: Date = .now,
         updatedAt: Date? = nil
     ) {
@@ -287,6 +291,7 @@ public final class Category {
         self.parent = parent
         self.kind = kind
         self.color = color
+        self.isBusiness = isBusiness
         self.createdAt = createdAt
         self.updatedAt = updatedAt ?? createdAt
     }

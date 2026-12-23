@@ -77,14 +77,14 @@ public final class ToolCatalog {
              """
              Categorisation rules in the order the engine tries them (priority descending, then oldest). \
              Patterns match case-insensitively; the first matching rule wins; rules never overwrite a \
-             category set by hand.
+             category set by hand. A rule with isBusiness only sees rows in business spaces, the others only the rest.
              """, [:]),
         tool("list_routes",
              """
              Transfer routes: bank lines matched by pattern get a mirror leg booked on a manual account. \
              mirrorCount is how many mirrors each route created; editing or disabling a route deletes all of them.
              """, [:]),
-        tool("list_categories", "Categories with kind (expense/income), parent and how many rows use each.", [:]),
+        tool("list_categories", "Categories with kind (expense/income), whether they are for business spaces, parent and how many rows use each.", [:]),
         tool("transfer_candidates",
              """
              With txId: every row that transaction could be paired with as a transfer (opposite direction, \

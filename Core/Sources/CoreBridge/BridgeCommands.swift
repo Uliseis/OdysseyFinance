@@ -37,7 +37,7 @@ public struct FundTradeRestore: Codable, Sendable, Equatable {
 // Categories are named, as the policy and Claude name them; records are referenced by id.
 public enum BridgeOp: Sendable, Equatable {
     case categorize(txIds: [UUID], category: String?)
-    case createCategory(name: String, kind: CategoryKind, parent: String?)
+    case createCategory(name: String, kind: CategoryKind, parent: String?, business: Bool = false)
     case createRule(pattern: String, category: String, field: RuleField, match: RuleMatch, priority: Int)
     case updateRule(ruleId: UUID, pattern: String?, category: String?, field: RuleField?, match: RuleMatch?)
     case deleteRule(ruleId: UUID)
@@ -167,7 +167,7 @@ extension BridgeOp: Codable {
         case enabled, connectionIds, connectionId
         case amount, bookedAt, counterparty, sourceTxId, creditTxId, expenseTxIds, archived
         case ordersCsv, movementsCsv, heldUnits, amountEur, at, source, deleteIds
-        case csvs, ecbRates, ids
+        case csvs, ecbRates, ids, business
         case descriptionText = "description"
     }
 
@@ -181,7 +181,8 @@ extension BridgeOp: Codable {
         case "createCategory":
             self = .createCategory(name: try c.decode(String.self, forKey: .name),
                                    kind: try c.decodeIfPresent(CategoryKind.self, forKey: .kind) ?? .expense,
-                                   parent: try c.decodeIfPresent(String.self, forKey: .parent))
+                                   parent: try c.decodeIfPresent(String.self, forKey: .parent),
+                                   business: try c.decodeIfPresent(Bool.self, forKey: .business) ?? false)
         case "createRule":
             self = .createRule(pattern: try c.decode(String.self, forKey: .pattern),
                                category: try c.decode(String.self, forKey: .category),
@@ -307,10 +308,11 @@ extension BridgeOp: Codable {
         case .categorize(let txIds, let category):
             try c.encode(txIds, forKey: .txIds)
             try c.encodeIfPresent(category, forKey: .category)
-        case .createCategory(let name, let kind, let parent):
+        case .createCategory(let name, let kind, let parent, let business):
             try c.encode(name, forKey: .name)
             try c.encode(kind, forKey: .kind)
             try c.encodeIfPresent(parent, forKey: .parent)
+            if business { try c.encode(true, forKey: .business) }
         case .createRule(let pattern, let category, let field, let match, let priority):
             try c.encode(pattern, forKey: .pattern)
             try c.encode(category, forKey: .category)

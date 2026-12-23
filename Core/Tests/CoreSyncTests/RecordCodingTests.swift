@@ -96,6 +96,13 @@ final class RecordCodingTests: XCTestCase {
         XCTAssertEqual(decoded, snap)
     }
 
+    // A category pushed before business categories existed.
+    func test_categoryRecordWithoutBusiness_decodesAsNil() throws {
+        let record = RecordCoding.encode(Build.category())
+        record["isBusiness"] = nil
+        XCTAssertNil(try RecordCoding.decodeCategory(record).isBusiness)
+    }
+
     func test_categoryRule_roundTrip() throws {
         let snap = Build.categoryRule()
         let record = RecordCoding.encode(snap)

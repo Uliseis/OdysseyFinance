@@ -143,3 +143,8 @@ Format: **decision**, why, and when it's worth revisiting.
 **Decision.** Extends D8. A shared-expense group takes an expense and a repayment booked at most 120 days apart; it was 60. The lists of possible matches keep the rows nearest in time when there are more than they show.
 **Why.** A company or a friend can settle several months at once. A wider window alone would fill the lists with later rows and leave out the ones around the repayment.
 **Revisit when.** A repayment covers something older than four months.
+
+### D29. Business categories and rules of their own (2026-12-23)
+**Decision.** Supersedes D27's "Category rules stay shared". A category is personal or business, set when it's created and fixed after. Business categories are used only in business spaces and the rest only outside them; every business space shares the same set. A rule has no setting of its own: it serves the side its category is on. `CoreLogic` refuses to put a category on a row, a parent or a budget of the other side, and to file a transfer under one. One name can't be used on both sides, since the Claude bridge refers to categories by name.
+**Why.** A company's income and costs don't fit the personal categories, and with shared rules the first match filed a merchant the same way everywhere. One flag on the category covers its rules, the pickers and the budgets with no link per space. A fixed side means a category's rows, rules and budgets can never end up on the wrong one.
+**Revisit when.** Two business spaces need different categories, or accounts start moving between a personal and a business space (rows keep the category they had, until it's changed or a rule of the new side matches).

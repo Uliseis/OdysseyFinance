@@ -171,15 +171,16 @@ public struct CategorySnapshot: SyncSnapshot {
     public let parentId: UUID?
     public let kind: String
     public let color: String?
+    public let isBusiness: Bool?
     public let createdAt: Date
     public let clock: Date
 
     public init(
         id: UUID, name: String, parentId: UUID? = nil,
-        kind: String, color: String? = nil, createdAt: Date, clock: Date
+        kind: String, color: String? = nil, isBusiness: Bool? = nil, createdAt: Date, clock: Date
     ) {
         self.id = id; self.name = name; self.parentId = parentId
-        self.kind = kind; self.color = color
+        self.kind = kind; self.color = color; self.isBusiness = isBusiness
         self.createdAt = createdAt; self.clock = clock
     }
 }

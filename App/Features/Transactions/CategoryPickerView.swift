@@ -6,6 +6,7 @@ import CoreModel
 // single tx, a quick swipe, or bulk). Includes an "Uncategorized" option.
 struct CategoryPickerView: View {
     let selectedId: UUID?
+    let business: Bool
     let onSelect: (CoreModel.Category?) -> Void
 
     @Query(sort: [SortDescriptor(\CoreModel.Category.name)])
@@ -15,8 +16,9 @@ struct CategoryPickerView: View {
     @State private var creating: CategoryEdit?
 
     private var filtered: [CoreModel.Category] {
-        guard !search.isEmpty else { return categories }
-        return categories.filter { $0.name.localizedStandardContains(search) }
+        let choices = categories.serving(business: business, keeping: selectedId)
+        guard !search.isEmpty else { return choices }
+        return choices.filter { $0.name.localizedStandardContains(search) }
     }
 
     var body: some View {
@@ -41,7 +43,7 @@ struct CategoryPickerView: View {
                         }
                         .tint(.primary)
                     }
-                    Button { creating = CategoryEdit(presetName: search) } label: {
+                    Button { creating = CategoryEdit(presetName: search, isBusiness: business, sideFixed: true) } label: {
                         Label(search.isEmpty ? "New Category" : "New Category “\(search)”",
                               systemImage: "plus")
                     }
@@ -80,7 +82,7 @@ struct CategoryPickerView: View {
 
 #if DEBUG
 #Preview {
-    CategoryPickerView(selectedId: nil) { _ in }
+    CategoryPickerView(selectedId: nil, business: false) { _ in }
         .modelContainer(PreviewData.container)
 }
 #endif

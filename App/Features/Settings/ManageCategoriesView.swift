@@ -15,21 +15,12 @@ struct ManageCategoriesView: View {
     var body: some View {
         Group {
             List {
-                ForEach(categories) { category in
-                    Button {
-                        editing = CategoryEdit(category)
-                    } label: {
-                        CategoryManageRow(category: category)
-                    }
-                    .tint(.primary)
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            pendingDelete = category
-                            confirmingDelete = true
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                    }
+                let business = categories.serving(business: true)
+                if business.isEmpty {
+                    rows(categories)
+                } else {
+                    Section("Personal") { rows(categories.serving(business: false)) }
+                    Section("Business") { rows(business) }
                 }
             }
             .navigationTitle("Categories")
@@ -61,6 +52,25 @@ struct ManageCategoriesView: View {
                 Button("Delete \(category.name)", role: .destructive) { delete(category) }
             } message: { _ in
                 Text("Transactions in this category become uncategorized and sub-categories detach.")
+            }
+        }
+    }
+
+    private func rows(_ categories: [CoreModel.Category]) -> some View {
+        ForEach(categories) { category in
+            Button {
+                editing = CategoryEdit(category)
+            } label: {
+                CategoryManageRow(category: category)
+            }
+            .tint(.primary)
+            .swipeActions(edge: .trailing) {
+                Button(role: .destructive) {
+                    pendingDelete = category
+                    confirmingDelete = true
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
             }
         }
     }
@@ -106,16 +116,21 @@ struct CategoryEdit: Identifiable {
     var kind: CategoryKind
     var parentId: UUID?
     var color: String?
+    var isBusiness: Bool
+    // Set once a category exists, or when it's created for a transaction on a given side.
+    let sideFixed: Bool
 
     // presetName seeds the field from whatever the user typed in the category picker's
     // search box, so "no such category" flows straight into creating it.
-    init(presetName: String = "") {
+    init(presetName: String = "", isBusiness: Bool = false, sideFixed: Bool = false) {
         id = UUID()
         existing = nil
         name = presetName.trimmingCharacters(in: .whitespacesAndNewlines)
         kind = .expense
         parentId = nil
         color = ColorSwatchPicker.palette.first
+        self.isBusiness = isBusiness
+        self.sideFixed = sideFixed
     }
 
     init(_ category: CoreModel.Category) {
@@ -125,6 +140,8 @@ struct CategoryEdit: Identifiable {
         kind = CategoryKind(rawValue: category.kind) ?? .expense
         parentId = category.parent?.id
         color = category.color
+        isBusiness = category.isBusiness == true
+        sideFixed = true
     }
 }
 
@@ -133,6 +150,7 @@ struct CategoryEditView: View {
     @State private var saveError: String?
     @Query(sort: [SortDescriptor(\CoreModel.Category.name)])
     private var categories: [CoreModel.Category]
+    @Query(filter: #Predicate<AccountSpace> { $0.isBusiness == true }) private var businessSpaces: [AccountSpace]
     @Environment(\.modelContext) private var ctx
     @Environment(\.dismiss) private var dismiss
 
@@ -144,7 +162,7 @@ struct CategoryEditView: View {
 
     // A category can't be its own parent; descendants are not excluded (parity with the web).
     private var parentOptions: [CoreModel.Category] {
-        categories.filter { $0.id != edit.existing?.id }
+        categories.serving(business: edit.isBusiness).filter { $0.id != edit.existing?.id }
     }
 
     var body: some View {
@@ -158,6 +176,14 @@ struct CategoryEditView: View {
                     Picker("Parent", selection: $edit.parentId) {
                         Text("None").tag(UUID?.none)
                         ForEach(parentOptions) { Text($0.name).tag(UUID?.some($0.id)) }
+                    }
+                }
+                if !edit.sideFixed, !businessSpaces.isEmpty {
+                    Section {
+                        Toggle("Business category", isOn: $edit.isBusiness)
+                            .onChange(of: edit.isBusiness) { edit.parentId = nil }
+                    } footer: {
+                        Text("Used only in business spaces, and its rules only sort transactions there. This can’t be changed later.")
                     }
                 }
                 Section("Color") {
@@ -187,11 +213,16 @@ struct CategoryEditView: View {
                     color: edit.color, in: ctx)
             } else {
                 try CoreLogic.Categories.create(
-                    name: edit.name, kind: edit.kind, parent: parent, color: edit.color, in: ctx)
+                    name: edit.name, kind: edit.kind, parent: parent, color: edit.color,
+                    isBusiness: edit.isBusiness, in: ctx)
             }
             dismiss()
         } catch CoreLogic.Categories.Error.parentCycle {
             saveError = "That parent is a sub-category of this one — pick another."
+        } catch CoreLogic.Categories.Error.nameUsedOnOtherSide {
+            saveError = edit.isBusiness
+                ? "A personal category already has that name — pick another."
+                : "A business category already has that name — pick another."
         } catch {
             saveError = "The category wasn’t saved."
         }

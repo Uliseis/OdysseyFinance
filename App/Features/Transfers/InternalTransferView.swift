@@ -34,6 +34,10 @@ struct InternalTransferView: View {
         return accounts.filter { $0.id != source.id && $0.space?.id == source.space?.id }
     }
 
+    private var categoryChoices: [CoreModel.Category] {
+        categories.serving(business: CoreLogic.Categories.isBusiness(source))
+    }
+
     private var isValid: Bool {
         source != nil && target != nil && amount != nil && source?.id != target?.id
     }
@@ -65,7 +69,7 @@ struct InternalTransferView: View {
                     TextField("Note (optional)", text: $note)
                     Picker("Category", selection: $categoryId) {
                         Text("None").tag(UUID?.none)
-                        ForEach(categories) { Text($0.name).tag(UUID?.some($0.id)) }
+                        ForEach(categoryChoices) { Text($0.name).tag(UUID?.some($0.id)) }
                     }
                 } footer: {
                     Text("Leave the category off for a plain move of capital. Choose an income category when this is rent, a dividend or a coupon — that keeps it out of cost basis and counts it as return.")
@@ -78,6 +82,9 @@ struct InternalTransferView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }.disabled(!isValid)
                 }
+            }
+            .onChange(of: sourceId) {
+                if !categoryChoices.contains(where: { $0.id == categoryId }) { categoryId = nil }
             }
             .saveErrorAlert($saveError)
         }

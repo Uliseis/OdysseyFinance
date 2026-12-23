@@ -30,6 +30,7 @@ extension CoreLogic {
             now: Date = .now
         ) throws -> Transaction {
             guard amount > 0 else { throw MutationError.amountMustBePositive }
+            try Categories.requireSide(category, business: Categories.isBusiness(account))
             let signed: Decimal = direction == .debit ? -amount : amount
             let clean = description?.trimmingCharacters(in: .whitespacesAndNewlines)
             let isEur = account.currency.uppercased() == "EUR"
@@ -73,6 +74,7 @@ extension CoreLogic {
             guard amount > 0 else { throw MutationError.amountMustBePositive }
             let signed: Decimal = direction == .debit ? -amount : amount
             let categoryChanged = tx.category?.id != category?.id
+            if categoryChanged { try Categories.requireSide(category, business: Categories.isBusiness(tx.account)) }
 
             tx.amount = signed
             tx.direction = direction

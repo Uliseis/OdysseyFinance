@@ -104,7 +104,8 @@ struct TransactionDetailView: View {
             if dismissed, tx.isDeleted || tx.modelContext == nil { dismiss() }
         }
         .sheet(isPresented: $picking) {
-            CategoryPickerView(selectedId: tx.category?.id) { category in
+            CategoryPickerView(selectedId: tx.category?.id,
+                               business: CoreLogic.Categories.isBusiness(tx.account)) { category in
                 try? CoreLogic.Categories.recategorize(tx, to: category, in: ctx)
             }
         }
