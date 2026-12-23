@@ -54,6 +54,21 @@ final class EBConnectTests: XCTestCase {
         XCTAssertEqual(try ctx.fetch(FetchDescriptor<Connection>()).count, 1)
     }
 
+    func testBusinessLinkAsksForTheBusinessLoginAndIsRemembered() throws {
+        let ctx = try S.makeContext()
+        let (request, until) = C.makeAuthRequest(
+            aspspName: "Revolut", country: "ES", redirectUrl: "https://example.com/cb", state: "st-b", psuType: .business)
+        XCTAssertEqual(request.psuType, "business")
+        let conn = try C.prepareConnection(
+            aspspName: "Revolut", country: "ES", state: "st-b", authorizationId: "auth-b",
+            validUntil: until, psuType: .business, in: ctx)
+        XCTAssertEqual(conn.institutionName, "Revolut Business")
+        XCTAssertEqual(conn.institutionId, "Revolut", "the bank's own name, which a reconnect asks for")
+        try C.applySession(makeSession(), status: "AUTHORIZED", to: conn, expectedState: "st-b", in: ctx)
+        XCTAssertEqual(C.storedPsuType(of: conn), .business)
+        XCTAssertEqual(C.storedPsuType(of: Connection(connector: .enablebanking)), .personal)
+    }
+
     func testPrepareConnectionReauthReusesRowAndPreservesUnrelatedMetadata() throws {
         let ctx = try S.makeContext()
         let existing = Connection(connector: .enablebanking, status: .expired)

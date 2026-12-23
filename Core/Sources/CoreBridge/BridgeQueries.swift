@@ -21,7 +21,7 @@ public enum BridgeQueries {
         public var connections: [ConnectionLine]
     }
 
-    public struct Space: Codable, Sendable { public var id: UUID; public var name: String; public var isDefault: Bool }
+    public struct Space: Codable, Sendable { public var id: UUID; public var name: String; public var isDefault: Bool; public var isBusiness: Bool }
     public struct Group: Codable, Sendable { public var name: String; public var kind: String?; public var eur: Decimal; public var accounts: Int }
 
     public struct AccountLine: Codable, Sendable {
@@ -371,7 +371,7 @@ extension BridgeReplica {
         let summary = try scope.flatMap {
             try CoreLogic.Dashboard.summary(
                 spaceId: $0.current.id, defaultSpaceId: $0.defaultId, months: 1, now: now,
-                cycle: snapshot.appState.cycle, in: ctx)
+                cycle: cycle(of: $0.current), in: ctx)
         }
 
         let accounts = try ctx.fetch(FetchDescriptor<Account>()).filter { includeArchived || !$0.archived }
@@ -409,11 +409,11 @@ extension BridgeReplica {
             exportedAt: snapshot.exportedAt,
             snapshotAgeMinutes: max(0, Int(now.timeIntervalSince(snapshot.exportedAt) / 60)),
             space: scope?.current.name ?? "",
-            spaces: spaces.map { .init(id: $0.id, name: $0.name, isDefault: $0.isDefault) },
+            spaces: spaces.map { .init(id: $0.id, name: $0.name, isDefault: $0.isDefault, isBusiness: $0.isBusiness == true) },
             netWorth: toCents(summary?.totalNetWorth ?? 0), cash: toCents(summary?.cashTotal ?? 0),
             liabilities: toCents(summary?.liabilities ?? 0), investments: toCents(summary?.investmentValue ?? 0),
             groups: summary?.groups.map { .init(name: $0.name, kind: $0.kind?.rawValue, eur: toCents($0.eur), accounts: $0.count) } ?? [],
-            currentPeriod: summary?.flow.last.map(month),
+            currentPeriod: summary?.flow.last.map { month($0, cycle(of: scope?.current)) },
             uncategorizedCount: txs.filter { Self.needsCategory($0) && CoreLogic.AccountStatus.isCountedInCashNetWorth($0.account) }.count,
             accounts: lines,
             connections: try connectionLines(now: now))
@@ -452,15 +452,15 @@ extension BridgeReplica {
     public func monthlyFlow(months: Int, spaceId: UUID? = nil, now: Date) throws -> [BridgeQueries.Month] {
         guard let scope = try resolveSpace(spaceId), let s = try CoreLogic.Dashboard.summary(
             spaceId: scope.current.id, defaultSpaceId: scope.defaultId, months: max(1, months), now: now,
-            cycle: snapshot.appState.cycle, in: ctx) else { return [] }
-        return s.flow.map(month)
+            cycle: cycle(of: scope.current), in: ctx) else { return [] }
+        return s.flow.map { month($0, cycle(of: scope.current)) }
     }
 
-    // Spending per category in the pay cycle that contains `date`, net of refunds.
+    // Spending per category in the space's cycle that contains `date`, net of refunds.
     public func categoryBreakdown(containing date: Date, spaceId: UUID? = nil) throws -> [BridgeQueries.CategoryTotal] {
         guard let scope = try resolveSpace(spaceId), let s = try CoreLogic.Dashboard.summary(
             spaceId: scope.current.id, defaultSpaceId: scope.defaultId, months: 1, now: date,
-            cycle: snapshot.appState.cycle, in: ctx) else { return [] }
+            cycle: cycle(of: scope.current), in: ctx) else { return [] }
         let names = Dictionary(uniqueKeysWithValues: try ctx.fetch(FetchDescriptor<CoreModel.Category>()).map { ($0.id, $0.name) })
         return s.breakdown.map { .init(category: $0.categoryId.flatMap { names[$0] } ?? "Uncategorized", total: $0.total) }
     }
@@ -710,8 +710,12 @@ extension BridgeReplica {
         Dictionary(snapshot.bankDetails.map { ($0.txId, $0) }, uniquingKeysWith: { a, _ in a })
     }
 
-    private func month(_ f: CoreLogic.Dashboard.MonthlyFlow) -> BridgeQueries.Month {
-        .init(start: f.monthStart, end: CoreLogic.Dashboard.cycleStart(f.monthStart, cycle: snapshot.appState.cycle, offset: 1),
+    private func cycle(of space: AccountSpace?) -> CoreLogic.Dashboard.Cycle {
+        CoreLogic.Spaces.cycle(for: space, usual: snapshot.appState.cycle)
+    }
+
+    private func month(_ f: CoreLogic.Dashboard.MonthlyFlow, _ cycle: CoreLogic.Dashboard.Cycle) -> BridgeQueries.Month {
+        .init(start: f.monthStart, end: CoreLogic.Dashboard.cycleStart(f.monthStart, cycle: cycle, offset: 1),
               income: f.income, expense: f.expense, net: f.income - f.expense)
     }
 

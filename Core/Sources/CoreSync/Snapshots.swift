@@ -75,16 +75,17 @@ public struct AccountSpaceSnapshot: SyncSnapshot {
     public let color: String?
     public let isDefault: Bool
     public let sortOrder: Int
+    public let isBusiness: Bool?
     public let createdAt: Date
     public let updatedAt: Date
     public var clock: Date { updatedAt }
 
     public init(
         id: UUID, name: String, color: String?, isDefault: Bool,
-        sortOrder: Int, createdAt: Date, updatedAt: Date
+        sortOrder: Int, isBusiness: Bool? = nil, createdAt: Date, updatedAt: Date
     ) {
         self.id = id; self.name = name; self.color = color; self.isDefault = isDefault
-        self.sortOrder = sortOrder; self.createdAt = createdAt; self.updatedAt = updatedAt
+        self.sortOrder = sortOrder; self.isBusiness = isBusiness; self.createdAt = createdAt; self.updatedAt = updatedAt
     }
 }
 

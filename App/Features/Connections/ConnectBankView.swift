@@ -10,6 +10,7 @@ struct ConnectBankView: View {
     @Environment(\.modelContext) private var ctx
     @Environment(\.dismiss) private var dismiss
     @State private var aspsps: [Aspsp] = []
+    @State private var psuType = CoreLogic.EBConnect.PsuType.personal
     @State private var search = ""
     @State private var loadError: String?
     @State private var loading = true
@@ -51,12 +52,22 @@ struct ConnectBankView: View {
             .navigationTitle("Link a Bank")
             .navigationBarTitleDisplayMode(.inline)
             .overlay { overlayContent }
+            .safeAreaInset(edge: .top) {
+                Picker("Account type", selection: $psuType) {
+                    Text("Personal").tag(CoreLogic.EBConnect.PsuType.personal)
+                    Text("Business").tag(CoreLogic.EBConnect.PsuType.business)
+                }
+                .pickerStyle(.segmented)
+                .disabled(linking != nil)
+                .padding(.horizontal)
+                .padding(.vertical, Theme.Space.s)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
             }
-            .task { await loadAspsps() }
+            .task(id: psuType) { await loadAspsps() }
             .alert("Bank Link", isPresented: $showingResult) {
                 Button("OK") { if linkSucceeded { dismiss() } }
             } message: {
@@ -79,15 +90,19 @@ struct ConnectBankView: View {
 
     private func loadAspsps() async {
         loading = true
-        defer { loading = false }
+        loadError = nil
+        aspsps = []
+        // A switch of account type cancels this load; the next one owns the screen by then.
+        defer { if !Task.isCancelled { loading = false } }
         do {
             let signer = try EBKeychain().loadSigner()
             let client = EBClient(tokenProvider: signer)
-            aspsps = try await client.listAspsps(country: Self.country, psuType: "personal")
-            loadError = nil
+            let found = try await client.listAspsps(country: Self.country, psuType: psuType.rawValue)
+            if !Task.isCancelled { aspsps = found }
         } catch EBKeyError.notFound {
             loadError = "Set up the Enable Banking key first."
         } catch {
+            guard !Task.isCancelled else { return }
             loadError = "Enable Banking didn’t respond. Check the key and try again."
         }
     }
@@ -98,7 +113,7 @@ struct ConnectBankView: View {
             defer { linking = nil }
             do {
                 let outcome = try await BankLink.link(
-                    aspspName: aspsp.name, country: aspsp.country, in: ctx)
+                    aspspName: aspsp.name, country: aspsp.country, psuType: psuType, in: ctx)
                 resultMessage = outcome.authorized
                     ? "Connected. \(pluralized(outcome.accountCount, "account")) authorized."
                     : "Authorization is still pending at the bank."

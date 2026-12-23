@@ -78,6 +78,7 @@ public enum RecordCoding {
         r["color"] = s.color as CKRecordValue?
         r["isDefault"] = s.isDefault as CKRecordValue
         r["sortOrder"] = s.sortOrder as CKRecordValue
+        r["isBusiness"] = s.isBusiness as CKRecordValue?
         r["createdAt"] = s.createdAt as CKRecordValue
         r["updatedAt"] = s.updatedAt as CKRecordValue
         return r
@@ -91,6 +92,7 @@ public enum RecordCoding {
             color: optionalString(r, "color"),
             isDefault: try requireBool(r, "isDefault"),
             sortOrder: try requireInt(r, "sortOrder"),
+            isBusiness: r["isBusiness"] as? Bool,
             createdAt: try requireDate(r, "createdAt"),
             updatedAt: try requireDate(r, "updatedAt")
         )

@@ -40,7 +40,7 @@ enum Build {
     ) -> AccountSpaceSnapshot {
         AccountSpaceSnapshot(
             id: id, name: "Personal", color: nil, isDefault: true,
-            sortOrder: 0, createdAt: epoch, updatedAt: updatedAt
+            sortOrder: 0, isBusiness: true, createdAt: epoch, updatedAt: updatedAt
         )
     }
 

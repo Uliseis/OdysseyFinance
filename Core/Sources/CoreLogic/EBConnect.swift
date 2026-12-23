@@ -10,6 +10,11 @@ extension CoreLogic {
     public enum EBConnect {
         public static let defaultValidityDays = 90
 
+        // Which login the bank shows, in Enable Banking's own values.
+        public enum PsuType: String, Sendable {
+            case personal, business
+        }
+
         public enum CallbackError: Swift.Error, Equatable {
             case bankReported(String)
             case missingCode
@@ -21,7 +26,7 @@ extension CoreLogic {
 
         public static func makeAuthRequest(
             aspspName: String, country: String, redirectUrl: String, state: String,
-            validForDays: Int = defaultValidityDays, psuType: String = "personal",
+            validForDays: Int = defaultValidityDays, psuType: PsuType = .personal,
             now: Date = .now
         ) -> (request: AuthRequest, validUntil: Date) {
             let validUntil = now.addingTimeInterval(Double(validForDays) * 86_400)
@@ -30,7 +35,7 @@ extension CoreLogic {
                 aspsp: .init(name: aspspName, country: country),
                 state: state,
                 redirectUrl: redirectUrl,
-                psuType: psuType
+                psuType: psuType.rawValue
             )
             return (request, validUntil)
         }
@@ -41,19 +46,19 @@ extension CoreLogic {
         public static func prepareConnection(
             existing: Connection? = nil,
             aspspName: String, country: String, state: String, authorizationId: String,
-            validUntil: Date, psuType: String = "personal",
+            validUntil: Date, psuType: PsuType = .personal,
             in ctx: ModelContext, now: Date = .now
         ) throws -> Connection {
             let connection = existing ?? Connection(connector: .enablebanking)
             connection.institutionId = aspspName
-            connection.institutionName = aspspName
+            connection.institutionName = psuType == .business ? "\(aspspName) Business" : aspspName
             connection.status = .pending
             connection.expiresAt = validUntil
             mergeMetadata([
                 "state": state,
                 "authorizationId": authorizationId,
                 "country": country,
-                "psuType": psuType,
+                "psuType": psuType.rawValue,
             ], into: connection)
             connection.updatedAt = now
             if existing == nil { ctx.insert(connection) }
@@ -124,6 +129,11 @@ extension CoreLogic {
 
         public static func storedCountry(of connection: Connection) -> String? {
             metadata(of: connection)["country"] as? String
+        }
+
+        // Connections from before the choice existed are all personal.
+        public static func storedPsuType(of connection: Connection) -> PsuType {
+            (metadata(of: connection)["psuType"] as? String).flatMap(PsuType.init) ?? .personal
         }
 
         // metadataJSON is an opaque jsonb blob (same treatment as Account.metadataJSON):

@@ -52,7 +52,7 @@ final class SpacesTests: XCTestCase {
     func testUpdateRenamesAndSetsColor() throws {
         let ctx = try S.makeContext()
         let s = try Sp.create(name: "Old", color: "#111111", in: ctx)
-        try Sp.update(s, name: "  New  ", color: nil, in: ctx)
+        try Sp.update(s, name: "  New  ", color: nil, isBusiness: false, in: ctx)
         XCTAssertEqual(s.name, "New")
         XCTAssertNil(s.color)
     }
@@ -60,7 +60,7 @@ final class SpacesTests: XCTestCase {
     func testUpdateRejectsBlankName() throws {
         let ctx = try S.makeContext()
         let s = try Sp.create(name: "Keep", in: ctx)
-        XCTAssertThrowsError(try Sp.update(s, name: "", color: nil, in: ctx)) {
+        XCTAssertThrowsError(try Sp.update(s, name: "", color: nil, isBusiness: false, in: ctx)) {
             XCTAssertEqual($0 as? Sp.Error, .nameRequired)
         }
     }
@@ -85,6 +85,28 @@ final class SpacesTests: XCTestCase {
         XCTAssertFalse(first.isDefault)
         let defaults = try ctx.fetch(FetchDescriptor<AccountSpace>()).filter { $0.isDefault }
         XCTAssertEqual(defaults.count, 1)
+    }
+
+    func testBusinessSwitchIsStoredAndNeverOnTheDefaultSpace() throws {
+        let ctx = try S.makeContext()
+        let def = try Sp.ensureDefault(in: ctx)
+        let company = try Sp.create(name: "Company", isBusiness: true, in: ctx)
+        XCTAssertEqual(company.isBusiness, true)
+
+        try Sp.update(def, name: "Individual", color: nil, isBusiness: true, in: ctx)
+        XCTAssertNotEqual(def.isBusiness, true)
+        try Sp.setDefault(company, in: ctx)
+        XCTAssertEqual(company.isBusiness, false)
+    }
+
+    func testOnlyABusinessSpaceRunsOnCalendarMonths() throws {
+        let ctx = try S.makeContext()
+        let usual = CoreLogic.Dashboard.Cycle(startDay: 20)
+        let home = try Sp.create(name: "Home", in: ctx)
+        let company = try Sp.create(name: "Company", isBusiness: true, in: ctx)
+        XCTAssertEqual(Sp.cycle(for: home, usual: usual).startDay, 20)
+        XCTAssertEqual(Sp.cycle(for: nil, usual: usual).startDay, 20)
+        XCTAssertEqual(Sp.cycle(for: company, usual: usual).startDay, 1)
     }
 
     func testDeleteDefaultThrows() throws {

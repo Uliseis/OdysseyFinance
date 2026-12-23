@@ -41,6 +41,7 @@ public final class BridgeReplica {
             createdAt: g.createdAt, updatedAt: g.updatedAt)) }, \.id)
         let spaces = index(s.accountSpaces.map { sp in inserted(AccountSpace(
             id: sp.id, name: sp.name, color: sp.color, isDefault: sp.isDefault, sortOrder: sp.sortOrder,
+            isBusiness: sp.isBusiness,
             createdAt: sp.createdAt, updatedAt: sp.updatedAt)) }, \.id)
 
         let categories = index(s.categories.map { c in inserted(CoreModel.Category(

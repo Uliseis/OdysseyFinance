@@ -38,6 +38,25 @@ final class BridgeQueriesTests: XCTestCase {
         XCTAssertEqual(o.uncategorizedCount, 3)
     }
 
+    func test_businessSpace_runsOnCalendarMonthsWhateverThePayCycle() throws {
+        let f = try BridgeFixture()
+        let shared = try XCTUnwrap(f.usd.space)
+        var state = BridgeFixture.appState
+        state.cycleStartDay = 20
+        func firstMonth() throws -> BridgeQueries.Month? {
+            let r = try BridgeReplica(try BridgeExport.make(in: f.ctx, appState: state, redact: true, now: now))
+            let o = try r.overview(spaceId: shared.id, now: now)
+            XCTAssertEqual(o.spaces.first { $0.id == shared.id }?.isBusiness, shared.isBusiness == true)
+            XCTAssertEqual(try r.monthlyFlow(months: 1, spaceId: shared.id, now: now).first?.start, o.currentPeriod?.start)
+            return o.currentPeriod
+        }
+        XCTAssertNotEqual(try firstMonth()?.start, BridgeFixture.utcDay(2026, 3, 1))
+        shared.isBusiness = true
+        try f.ctx.save()
+        XCTAssertEqual(try firstMonth()?.start, BridgeFixture.utcDay(2026, 3, 1))
+        XCTAssertEqual(try firstMonth()?.end, BridgeFixture.utcDay(2026, 4, 1))
+    }
+
     // A live price times a quantity has more than two decimals; Claude should see cents. The
     // ledger sum of a valued account isn't its balance, so it's replaced by cost basis and P&L.
     func test_overview_roundsEurosToCents_andValuedAccountsShowCostBasisNotLedger() throws {

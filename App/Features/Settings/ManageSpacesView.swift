@@ -99,8 +99,15 @@ private struct SpaceEditView: View {
                 if edit.existing == nil || !edit.existing!.isDefault {
                     Section {
                         Toggle("Default space", isOn: $edit.isDefault)
+                            .disabled(edit.isBusiness)
                     } footer: {
                         Text("New accounts and space-less accounts belong to the default space.")
+                    }
+                    Section {
+                        Toggle("Business space", isOn: $edit.isBusiness)
+                            .disabled(edit.isDefault)
+                    } footer: {
+                        Text("Runs on calendar months, stays out of your budgets, and takes the accounts found through a business bank login.")
                     }
                 }
             }
@@ -122,12 +129,12 @@ private struct SpaceEditView: View {
         do {
             let space: AccountSpace
             if let existing = edit.existing {
-                try CoreLogic.Spaces.update(existing, name: edit.name, color: edit.color, in: ctx)
+                try CoreLogic.Spaces.update(existing, name: edit.name, color: edit.color, isBusiness: edit.isBusiness, in: ctx)
                 space = existing
             } else {
                 space = try CoreLogic.Spaces.create(
                     name: edit.name, color: edit.color,
-                    sortOrder: nextSortOrder(), in: ctx)
+                    sortOrder: nextSortOrder(), isBusiness: edit.isBusiness, in: ctx)
             }
             if edit.isDefault && !space.isDefault {
                 try CoreLogic.Spaces.setDefault(space, in: ctx)
@@ -154,6 +161,9 @@ private struct SpaceRow: View {
             if space.isDefault {
                 TagChip(text: "Default")
             }
+            if space.isBusiness == true {
+                TagChip(text: "Business")
+            }
             Spacer()
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold))
@@ -170,6 +180,7 @@ struct SpaceEdit: Identifiable {
     var name: String
     var color: String?
     var isDefault: Bool
+    var isBusiness: Bool
 
     init() {
         id = UUID()
@@ -177,6 +188,7 @@ struct SpaceEdit: Identifiable {
         name = ""
         color = ColorSwatchPicker.palette.first
         isDefault = false
+        isBusiness = false
     }
 
     init(_ space: AccountSpace) {
@@ -185,6 +197,7 @@ struct SpaceEdit: Identifiable {
         name = space.name
         color = space.color
         isDefault = space.isDefault
+        isBusiness = space.isBusiness == true
     }
 }
 

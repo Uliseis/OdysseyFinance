@@ -27,6 +27,16 @@ final class ModelSnapshotsTests: XCTestCase {
         XCTAssertEqual(roundTrip, snap)
     }
 
+    func test_accountSpace_insertAndUpdateCarryBusiness() throws {
+        let ctx = try makeContext()
+        let id = UUID()
+        let space = ModelSnapshots.insertOrUpdate(Build.accountSpace(id: id), in: ctx)
+        XCTAssertEqual(ModelSnapshots.snapshot(space), Build.accountSpace(id: id))
+        space.isBusiness = nil
+        _ = ModelSnapshots.insertOrUpdate(Build.accountSpace(id: id), in: ctx)
+        XCTAssertEqual(space.isBusiness, true)
+    }
+
     func test_account_relationshipsResolveByUUID() throws {
         let ctx = try makeContext()
         let conn = ModelSnapshots.insertOrUpdate(Build.connection(), in: ctx)
