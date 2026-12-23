@@ -11,8 +11,9 @@ extension ToolCatalog {
         Tool(name: "propose_changes", description: """
             Draft a batch of changes and preview it: each op runs through the app's CoreLogic on a \
             private copy of the snapshot, so the preview shows exactly what applying would do (rows \
-            touched, before → after, and the effect on net worth, this cycle's income/spending and the \
-            uncategorized count). Nothing reaches the phone until submit_changes. Read odyssey://policy \
+            touched, before → after, and, for each space the batch \
+            touches, the effect on net worth, this cycle's income/spending, the uncategorized count and every \
+            past cycle that changes). Nothing reaches the phone until submit_changes. Read odyssey://policy \
             first. Ops run in order; a category created earlier in the batch can be used later.
             Ops (field "op"):
             - categorize {txIds, category} (category omitted = uncategorize; sets the category by hand)
@@ -189,8 +190,7 @@ extension ToolCatalog {
         let preview = try BridgeReplica(base.snapshot).preview(batch, now: now())
         drafts[batch.id] = Draft(batch: batch, autoApplyKinds: preview.outcome.autoApplyKinds)
         return Self.result(try Self.json(Proposal(
-            draftId: batch.id, asOf: base.snapshot.exportedAt, before: preview.before, after: preview.after,
-            monthsChanged: preview.months, undoable: preview.outcome.undo != nil, ops: preview.outcome.ops.map(OpView.init), onPhone: try expectation(preview.outcome.autoApplyKinds, base.snapshot))))
+            draftId: batch.id, asOf: base.snapshot.exportedAt, effects: preview.effects, undoable: preview.outcome.undo != nil, ops: preview.outcome.ops.map(OpView.init), onPhone: try expectation(preview.outcome.autoApplyKinds, base.snapshot))))
     }
 
     private func submit(_ args: Arguments) throws -> CallTool.Result {
@@ -374,8 +374,8 @@ extension ToolCatalog {
 
     struct Draft { let batch: BridgeBatch; let autoApplyKinds: [AutoApplyKind]? }
     struct Proposal: Encodable {
-        let draftId: UUID; let asOf: Date; let before: BridgeEffect; let after: BridgeEffect
-        let monthsChanged: [MonthChange]; let undoable: Bool; let ops: [OpView]; let onPhone: String
+        let draftId: UUID; let asOf: Date; let effects: [SpaceEffect]
+        let undoable: Bool; let ops: [OpView]; let onPhone: String
     }
     struct OpView: Encodable {
         let index: Int; let op: String; let status: OpOutcome.Status; let message: String

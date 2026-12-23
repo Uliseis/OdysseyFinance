@@ -134,8 +134,11 @@ final class OdysseyMCPTests: XCTestCase {
         let out = try await proposeShopping(c)
         XCTAssertNotNil(out["draftId"] as? String)
         XCTAssertEqual((out["ops"] as? [[String: Any]])?.compactMap { $0["status"] as? String }, ["applied", "applied"])
-        XCTAssertEqual((out["before"] as? [String: Any])?["uncategorized"] as? Int, 1)
-        XCTAssertEqual((out["after"] as? [String: Any])?["uncategorized"] as? Int, 0)
+        let effects = try XCTUnwrap(out["effects"] as? [[String: Any]])
+        XCTAssertEqual(effects.count, 1)
+        XCTAssertNotNil(effects[0]["space"] as? String)
+        XCTAssertEqual((effects[0]["before"] as? [String: Any])?["uncategorized"] as? Int, 1)
+        XCTAssertEqual((effects[0]["after"] as? [String: Any])?["uncategorized"] as? Int, 0)
         XCTAssertTrue((out["onPhone"] as? String)?.contains("doesn't accept changes") ?? false)
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appending(path: "inbox").path))
         // The read tools still answer from the untouched snapshot.

@@ -243,12 +243,64 @@ final class BridgeHeavyOpsTests: XCTestCase {
         let replica = try BridgeReplica(BridgeExport.make(in: f.ctx, appState: BridgeFixture.appState, redact: false, now: now))
         let preview = try replica.preview(BridgeBatch(summary: "", ops: [.categorize(txIds: [old.id], category: "Groceries")]), now: now)
 
-        let month = try XCTUnwrap(preview.months.first, "\(preview.months)")
-        XCTAssertEqual(preview.months.count, 1)
+        XCTAssertEqual(preview.effects.map(\.space), ["Personal"])
+        let effect = try XCTUnwrap(preview.effects.first)
+        let month = try XCTUnwrap(effect.monthsChanged.first)
+        XCTAssertEqual(effect.monthsChanged.count, 1)
         XCTAssertLessThan(month.end, BridgeFixture.day(-15), "a past cycle, not the current one")
         XCTAssertEqual(month.incomeBefore - month.incomeAfter, 15, "an uncategorized credit stops counting as income")
         XCTAssertEqual(month.expenseBefore - month.expenseAfter, 15, "and offsets that month's spending instead")
-        XCTAssertEqual(preview.before.cycleNet, preview.after.cycleNet)
+        XCTAssertEqual(effect.before.cycleNet, effect.after.cycleNet)
+    }
+
+    // The figures are those of the spaces a batch changes, whichever one is selected on the phone.
+    func test_previewShowsEverySpaceTheBatchTouches() throws {
+        let f = try BridgeFixture()
+        let business = AccountSpace(name: "Business", isDefault: false, sortOrder: 2, isBusiness: true)
+        f.ctx.insert(business)
+        func account(_ name: String) -> Account {
+            let a = Account(space: business, externalId: name, type: .bank, institution: "Example", name: name,
+                            currency: "EUR", manualOpeningBalance: 0)
+            f.ctx.insert(a)
+            return a
+        }
+        func row(_ account: Account, _ amount: Decimal, _ day: Int) -> Transaction {
+            let t = Transaction(account: account, externalId: UUID().uuidString, bookedAt: BridgeFixture.day(day), amount: amount,
+                                currency: "EUR", amountEur: amount, direction: amount < 0 ? .debit : .credit, description: "MOVE")
+            f.ctx.insert(t)
+            return t
+        }
+        let (one, two) = (account("One"), account("Two"))
+        let (out, back) = (row(one, -70, -40), row(two, 70, -40))
+        let spare = row(two, -5, -1)
+        try f.ctx.save()
+        let unknown = try XCTUnwrap(f.ctx.fetch(FetchDescriptor<Transaction>()).first { $0.transactionDescription == "UNKNOWN CREDIT" })
+        let personal = try XCTUnwrap(f.checking.space?.id)
+        func effects(_ ops: [BridgeOp]) throws -> [SpaceEffect] {
+            var state = BridgeFixture.appState
+            state.currentSpaceId = personal
+            let preview = try BridgeReplica(BridgeExport.make(in: f.ctx, appState: state, redact: false, now: now))
+                .preview(BridgeBatch(summary: "", ops: ops), now: now)
+            XCTAssertEqual(Set(preview.outcome.ops.map(\.status)), [.applied], "\(preview.outcome.ops)")
+            return preview.effects
+        }
+        let pair = BridgeOp.pairTransfer(txIds: [out.id, back.id])
+
+        let paired = try effects([pair])
+        XCTAssertEqual(paired.map(\.space), ["Business"])
+        XCTAssertEqual(paired[0].before.uncategorized, 3)
+        XCTAssertEqual(paired[0].after.uncategorized, 1)
+        XCTAssertEqual(paired[0].before.cycleExpense, 5)
+        let month = try XCTUnwrap(paired[0].monthsChanged.first)
+        XCTAssertEqual(paired[0].monthsChanged.count, 1)
+        XCTAssertEqual(month.start, BridgeFixture.utcDay(2026, 1, 1), "a business space runs on calendar months")
+        XCTAssertEqual([month.incomeBefore, month.incomeAfter, month.expenseBefore, month.expenseAfter], [70, 0, 70, 0])
+
+        XCTAssertEqual(try effects([pair, .categorize(txIds: [unknown.id], category: "Groceries")]).map(\.space),
+                       ["Personal", "Business"])
+        XCTAssertEqual(try effects([.deleteTransactions(txIds: [spare.id])]).map(\.space), ["Business"])
+        // Nothing of any space changes: the selected one, named.
+        XCTAssertEqual(try effects([.createCategory(name: "Office", kind: .expense, parent: nil)]).map(\.space), ["Personal"])
     }
 
     func test_newOpsRoundTripThroughJSON() throws {

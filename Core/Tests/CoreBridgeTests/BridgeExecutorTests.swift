@@ -64,9 +64,11 @@ final class BridgeExecutorTests: XCTestCase {
         XCTAssertEqual(preview.outcome.ops.map(\.status), [.applied, .applied, .applied])
         XCTAssertEqual(try categories(f.ctx), before, "a preview must not touch the real store")
         XCTAssertTrue(try BridgeExecutor.findCategories(named: "Refunds", in: f.ctx).isEmpty)
-        XCTAssertEqual(preview.after.uncategorized, preview.before.uncategorized - 1)
+        XCTAssertEqual(preview.effects.map(\.space), ["Personal"])
+        let effect = try XCTUnwrap(preview.effects.first)
+        XCTAssertEqual(effect.after.uncategorized, effect.before.uncategorized - 1)
         // Recategorizing never changes income minus spending.
-        XCTAssertEqual(preview.after.cycleNet, preview.before.cycleNet)
+        XCTAssertEqual(effect.after.cycleNet, effect.before.cycleNet)
         XCTAssertEqual(preview.outcome.autoApplyKinds, [.categorizeUncategorized, .createCategory, .createRule])
 
         let applied = BridgeExecutor.run(batch, in: f.ctx, now: now)
