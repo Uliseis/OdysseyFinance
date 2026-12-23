@@ -6,6 +6,7 @@ extension CoreLogic {
         public enum Format: Equatable, Sendable {
             case revolut
             case amex
+            case abanca
         }
 
         public struct Row: Equatable, Sendable {
@@ -24,15 +25,21 @@ extension CoreLogic {
             public let skippedTransfers: Int
             public var skippedNotCompleted = 0
             public let errors: [String]
+            // The account the file names, when it does.
+            public var iban: String?
         }
 
         public enum ParseError: Error, Equatable {
             case missingColumns([String])
+            case unreadableRow(Int)
+            case brokenBalance(row: Int)
         }
 
-        // Only the Amex export has an "Importe" column. Anything else goes to the Revolut
-        // parser, whose error names the columns it is missing.
+        // Abanca separates with semicolons, and only the Amex export has an "Importe" column.
+        // Anything else goes to the Revolut parser, whose error names the columns it is missing.
         public static func parse(_ text: String) throws -> Parsed {
+            let abanca = records(text, separator: ";")
+            if let header = AbancaCSV.headerIndex(abanca) { return try AbancaCSV.parse(abanca, headerAt: header) }
             let all = records(text)
             let header = all.first?.map { $0.trimmingCharacters(in: .whitespaces) } ?? []
             return header.contains("Importe") ? try AmexCSV.parse(all) : try RevolutCSV.parse(all)
