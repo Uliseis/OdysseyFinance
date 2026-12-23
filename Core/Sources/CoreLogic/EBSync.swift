@@ -395,6 +395,10 @@ extension CoreLogic {
                 let byIban = try ctx.fetch(FetchDescriptor<Account>(
                     predicate: #Predicate { $0.iban == iban }
                 )).filter { $0.connection?.connector == .enablebanking }
+                // One login can show both the person's accounts and the company's. An account stays
+                // with the kind of login that brought it in, or the first link would be revoked.
+                let kind = EBConnect.storedPsuType(of: connection)
+                if byIban.contains(where: { $0.connection.map(EBConnect.storedPsuType) != kind }) { return [] }
                 if byIban.count > 1 {
                     errors.append("iban-ambiguous: \(iban) matches \(byIban.count) accounts across connections; refusing to re-point automatically. Resolve manually before continuing.")
                     return []
@@ -430,7 +434,8 @@ extension CoreLogic {
             guard let account = resolved else {
                 // Never-seen account: parked archived + pendingApproval, no transactions
                 // until the user unarchives it (web parity).
-                let space = try Spaces.ensureDefault(in: ctx, now: now)
+                let space = try Spaces.forDiscovered(
+                    business: EBConnect.storedPsuType(of: connection) == .business, in: ctx, now: now)
                 let discovered = Account(
                     connection: connection, space: space, externalId: uid,
                     type: .bank, institution: institution, name: name,

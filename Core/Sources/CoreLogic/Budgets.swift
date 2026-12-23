@@ -5,7 +5,7 @@ import CoreModel
 extension CoreLogic {
     // Ports lib/budgets.ts. A budget recurs from `startsOn` by its period; `periodAt`
     // finds the active window containing `at`, and progress is the abs sum of debit
-    // amountEur in that window for the budget's category (transfers excluded).
+    // amountEur in that window for the budget's category (transfers and business spaces excluded).
     public enum Budgets {
         public struct PeriodRange: Equatable, Sendable {
             public let start: Date
@@ -76,6 +76,7 @@ extension CoreLogic {
                 ))
                 let countsRefunds = budget.category?.kind != "income"
                 for tx in txs where tx.direction == .debit || countsRefunds {
+                    if tx.account?.space?.isBusiness == true { continue }
                     spent -= tx.amountEur ?? 0
                 }
             }

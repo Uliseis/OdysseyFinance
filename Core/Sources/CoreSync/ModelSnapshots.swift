@@ -115,14 +115,14 @@ public enum ModelSnapshots {
     public static func snapshot(_ m: AccountSpace) -> AccountSpaceSnapshot {
         AccountSpaceSnapshot(
             id: m.id, name: m.name, color: m.color, isDefault: m.isDefault,
-            sortOrder: m.sortOrder, createdAt: m.createdAt, updatedAt: m.updatedAt
+            sortOrder: m.sortOrder, isBusiness: m.isBusiness, createdAt: m.createdAt, updatedAt: m.updatedAt
         )
     }
 
     @MainActor
     public static func apply(_ s: AccountSpaceSnapshot, to m: AccountSpace) {
         m.name = s.name; m.color = s.color; m.isDefault = s.isDefault
-        m.sortOrder = s.sortOrder
+        m.sortOrder = s.sortOrder; m.isBusiness = s.isBusiness
         m.createdAt = s.createdAt; m.updatedAt = s.updatedAt
     }
 
@@ -134,7 +134,7 @@ public enum ModelSnapshots {
         }
         let m = AccountSpace(
             id: s.id, name: s.name, color: s.color, isDefault: s.isDefault,
-            sortOrder: s.sortOrder, createdAt: s.createdAt, updatedAt: s.updatedAt
+            sortOrder: s.sortOrder, isBusiness: s.isBusiness, createdAt: s.createdAt, updatedAt: s.updatedAt
         )
         ctx.insert(m)
         return m

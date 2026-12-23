@@ -85,6 +85,24 @@ final class BudgetsTests: XCTestCase {
         XCTAssertEqual(p.range.end, midnight(2026, 7, 1))
     }
 
+    func testBudgetProgressCountsEverySpaceButBusiness() throws {
+        let ctx = try S.makeContext()
+        let cat = CoreModel.Category(name: "Subscriptions")
+        ctx.insert(cat)
+        let budget = Budget(category: cat, amountEur: 100, period: .month, startsOn: midnight(2026, 6, 1))
+        ctx.insert(budget)
+        let shared = AccountSpace(name: "Shared")
+        let company = AccountSpace(name: "Company", isBusiness: true)
+        [shared, company].forEach(ctx.insert)
+        let spaces: [(AccountSpace?, Decimal)] = [(S.makeSpace(ctx), -10), (shared, -20), (nil, -5), (company, -400)]
+        for (i, (space, amount)) in spaces.enumerated() {
+            let t = S.makeTx(ctx, account: S.makeAccount(ctx, name: "A\(i)", space: space), amount: amount,
+                             amountEur: amount, direction: .debit, bookedAt: noon(2026, 6, 5))
+            t.category = cat
+        }
+        XCTAssertEqual(try B.budgetProgress(budget, at: noon(2026, 6, 25), in: ctx).spentEur, 35)
+    }
+
     func testBudgetProgressOnlyMatchesBudgetCategory() throws {
         let ctx = try S.makeContext()
         let a = S.makeAccount(ctx, name: "Checking")

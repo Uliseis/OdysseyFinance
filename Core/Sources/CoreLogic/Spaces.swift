@@ -31,16 +31,31 @@ extension CoreLogic {
             try ensureDefault(in: ctx, now: now).id
         }
 
+        // Where a newly found account is parked until it's approved: one from a business login
+        // goes to the business space when there is one, so its rows never touch the personal figures.
+        @MainActor
+        static func forDiscovered(business: Bool, in ctx: ModelContext, now: Date = .now) throws -> AccountSpace {
+            if business, let space = try ctx.fetch(FetchDescriptor<AccountSpace>(
+                sortBy: [SortDescriptor(\.sortOrder), SortDescriptor(\.createdAt)]
+            )).first(where: { $0.isBusiness == true }) { return space }
+            return try ensureDefault(in: ctx, now: now)
+        }
+
+        // A business runs on calendar months; the pay cycle is for the other spaces.
+        public static func cycle(for space: AccountSpace?, usual: Dashboard.Cycle) -> Dashboard.Cycle {
+            space?.isBusiness == true ? .calendarMonth : usual
+        }
+
         @MainActor @discardableResult
         public static func create(
-            name: String, color: String? = nil, sortOrder: Int = 0,
+            name: String, color: String? = nil, sortOrder: Int = 0, isBusiness: Bool = false,
             in ctx: ModelContext, now: Date = .now
         ) throws -> AccountSpace {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { throw Error.nameRequired }
             let space = AccountSpace(
                 name: trimmed, color: color, isDefault: false,
-                sortOrder: sortOrder, createdAt: now, updatedAt: now
+                sortOrder: sortOrder, isBusiness: isBusiness, createdAt: now, updatedAt: now
             )
             ctx.insert(space)
             try ctx.saveTouchingChanges()
@@ -49,13 +64,14 @@ extension CoreLogic {
 
         @MainActor
         public static func update(
-            _ space: AccountSpace, name: String, color: String?,
+            _ space: AccountSpace, name: String, color: String?, isBusiness: Bool,
             in ctx: ModelContext, now: Date = .now
         ) throws {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { throw Error.nameRequired }
             space.name = trimmed
             space.color = color
+            space.isBusiness = isBusiness && !space.isDefault
             space.updatedAt = now
             try ctx.saveTouchingChanges()
         }
@@ -81,6 +97,8 @@ extension CoreLogic {
                 other.updatedAt = now
             }
             space.isDefault = true
+            // The default space takes every newly found personal account.
+            space.isBusiness = false
             space.updatedAt = now
             try ctx.saveTouchingChanges()
         }

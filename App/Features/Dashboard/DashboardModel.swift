@@ -64,6 +64,7 @@ struct DashboardModel {
         scope: SpaceScope, cycle: CoreLogic.Dashboard.Cycle = CycleSettings.current, in ctx: ModelContext, now: Date = .now
     ) -> DashboardModel {
         guard let currentId = scope.currentId, let defaultId = scope.defaultId,
+              case let cycle = CoreLogic.Spaces.cycle(for: scope.current, usual: cycle),
               let summary = try? CoreLogic.Dashboard.summary(
                 spaceId: currentId, defaultSpaceId: defaultId, months: 6, now: now, cycle: cycle, in: ctx)
         else { return empty }
@@ -95,7 +96,9 @@ struct DashboardModel {
             )
         }
 
-        let progress = (try? CoreLogic.Budgets.activeBudgetsProgress(at: now, in: ctx)) ?? []
+        // Budgets are personal: a business space neither feeds them nor shows them.
+        let progress = scope.current?.isBusiness == true
+            ? [] : (try? CoreLogic.Budgets.activeBudgetsProgress(at: now, in: ctx)) ?? []
         let budgets = progress
             .map { p -> BudgetBar in
                 let amount = p.amountEur

@@ -334,6 +334,50 @@ final class EBSyncTests: XCTestCase {
         XCTAssertEqual(try ctx.fetch(FetchDescriptor<Account>()).count, 1)
     }
 
+    private func markBusiness(_ connection: Connection) {
+        connection.metadataJSON = Data(#"{"psuType":"business"}"#.utf8)
+    }
+
+    // The same login can show the person's accounts and the company's.
+    func testABusinessLoginNeverTakesOverAPersonalAccountNorTheReverse() async throws {
+        for businessIsNew in [true, false] {
+            let ctx = try S.makeContext()
+            let old = makeConnection(ctx, sessionId: "old-sess")
+            let oldUid = UUID().uuidString
+            let account = makeLinkedAccount(ctx, connection: old, uid: oldUid)
+            let current = makeConnection(ctx)
+            markBusiness(businessIsNew ? current : old)
+
+            let api = StubAPI(session: makeSession())
+            api.details[Self.uid] = details()  // same ES1234 iban as the existing account
+            api.balances[Self.uid] = balances("9.99")
+
+            let result = try await Sync.sync(connection: current, api: api, in: ctx)
+            XCTAssertEqual(result.errors, [])
+            XCTAssertEqual(account.connection?.id, old.id)
+            XCTAssertEqual(account.externalId, oldUid)
+            XCTAssertEqual(old.status, .active)
+            XCTAssertEqual(try ctx.fetch(FetchDescriptor<Account>()).count, 1)
+        }
+    }
+
+    func testAnAccountFromABusinessLoginIsParkedInTheBusinessSpace() async throws {
+        for business in [true, false] {
+            let ctx = try S.makeContext()
+            let home = try CoreLogic.Spaces.ensureDefault(in: ctx)
+            let company = try CoreLogic.Spaces.create(name: "Company", sortOrder: 1, isBusiness: true, in: ctx)
+            let connection = makeConnection(ctx)
+            if business { markBusiness(connection) }
+            let api = StubAPI(session: makeSession())
+            api.details[Self.uid] = details()
+
+            _ = try await Sync.sync(connection: connection, api: api, in: ctx)
+            let account = try XCTUnwrap(ctx.fetch(FetchDescriptor<Account>()).first)
+            XCTAssertTrue(account.archived)
+            XCTAssertEqual(account.space?.id, business ? company.id : home.id)
+        }
+    }
+
     func testAmbiguousIbanRefusesRepoint() async throws {
         let ctx = try S.makeContext()
         let other = makeConnection(ctx, sessionId: "other")

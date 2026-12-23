@@ -45,6 +45,14 @@ final class RecordCodingTests: XCTestCase {
         let record = RecordCoding.encode(snap)
         let decoded = try RecordCoding.decodeAccountSpace(record)
         XCTAssertEqual(decoded, snap)
+        XCTAssertEqual(decoded.isBusiness, true)
+    }
+
+    // A space pushed before the business switch existed.
+    func test_accountSpaceRecordWithoutBusiness_decodesAsNil() throws {
+        let record = RecordCoding.encode(Build.accountSpace())
+        record["isBusiness"] = nil
+        XCTAssertNil(try RecordCoding.decodeAccountSpace(record).isBusiness)
     }
 
     func test_account_roundTrip() throws {

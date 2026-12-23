@@ -28,19 +28,19 @@ enum BankLink {
     }
 
     static func link(
-        aspspName: String, country: String,
+        aspspName: String, country: String, psuType: CoreLogic.EBConnect.PsuType,
         existing: Connection? = nil, in ctx: ModelContext
     ) async throws -> Outcome {
         let client = try makeClient()
         let state = UUID().uuidString
         let (request, validUntil) = CoreLogic.EBConnect.makeAuthRequest(
             aspspName: aspspName, country: country,
-            redirectUrl: EBConfig.redirectURL.absoluteString, state: state)
+            redirectUrl: EBConfig.redirectURL.absoluteString, state: state, psuType: psuType)
         let auth = try await client.startAuth(request)
         let connection = try CoreLogic.EBConnect.prepareConnection(
             existing: existing, aspspName: aspspName, country: country,
             state: state, authorizationId: auth.authorizationId,
-            validUntil: validUntil, in: ctx)
+            validUntil: validUntil, psuType: psuType, in: ctx)
         guard let authURL = URL(string: auth.url) else { throw URLError(.badURL) }
 
         let callback = try await BankAuthSession.authenticate(url: authURL)

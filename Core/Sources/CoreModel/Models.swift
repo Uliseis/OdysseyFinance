@@ -96,6 +96,8 @@ public final class AccountSpace {
     public var color: String?
     public var isDefault: Bool
     public var sortOrder: Int
+    // Optional so stores and records from before it still load; nil reads as false.
+    public var isBusiness: Bool?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -108,6 +110,7 @@ public final class AccountSpace {
         color: String? = nil,
         isDefault: Bool = false,
         sortOrder: Int = 0,
+        isBusiness: Bool? = nil,
         createdAt: Date = .now,
         updatedAt: Date = .now
     ) {
@@ -116,6 +119,7 @@ public final class AccountSpace {
         self.color = color
         self.isDefault = isDefault
         self.sortOrder = sortOrder
+        self.isBusiness = isBusiness
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }

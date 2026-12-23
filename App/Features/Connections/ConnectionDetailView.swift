@@ -196,6 +196,7 @@ struct ConnectionDetailView: View {
             do {
                 let outcome = try await BankLink.link(
                     aspspName: aspspName, country: country,
+                    psuType: CoreLogic.EBConnect.storedPsuType(of: connection),
                     existing: connection, in: ctx)
                 resultMessage = outcome.authorized
                     ? "Reconnected. \(pluralized(outcome.accountCount, "account")) authorized."
