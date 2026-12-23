@@ -234,7 +234,7 @@ public enum ModelSnapshots {
     public static func snapshot(_ m: CoreModel.Category) -> CategorySnapshot {
         CategorySnapshot(
             id: m.id, name: m.name, parentId: m.parent?.id,
-            kind: m.kind, color: m.color,
+            kind: m.kind, color: m.color, isBusiness: m.isBusiness,
             createdAt: m.createdAt, clock: m.updatedAt
         )
     }
@@ -245,6 +245,7 @@ public enum ModelSnapshots {
         m.parent = s.parentId.flatMap { find(category: $0, in: ctx) }
         m.kind = s.kind
         m.color = s.color
+        m.isBusiness = s.isBusiness
         m.createdAt = s.createdAt
         m.updatedAt = s.clock
     }

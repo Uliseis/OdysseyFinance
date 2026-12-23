@@ -17,7 +17,9 @@ extension ToolCatalog {
             first. Ops run in order; a category created earlier in the batch can be used later.
             Ops (field "op"):
             - categorize {txIds, category} (category omitted = uncategorize; sets the category by hand)
-            - createCategory {name, kind: expense|income|reimbursement|refund (default expense), parent?}
+            - createCategory {name, kind: expense|income|reimbursement|refund (default expense), parent?, business? (default \
+            false)} (a business category and its rules only serve business spaces, the others only the rest; \
+            putting a category on a row of the other side fails. A name is used on one side only)
             - createRule {pattern, category, field: description|counterparty (default description), \
             match: contains|equals|startsWith|endsWith (default contains), priority (default -1000)}
             - updateRule {ruleId, pattern?, category?, field?, match?} · deleteRule {ruleId}
@@ -93,6 +95,7 @@ extension ToolCatalog {
                             "txIds": .object(["type": "array", "items": ["type": "string", "format": "uuid"]]),
                             "txId": uuid("Transaction id."), "category": string("Category name."),
                             "name": string("New category name."), "kind": string("Category kind."),
+                            "business": bool("New category is for business spaces."),
                             "parent": string("Parent category name."), "pattern": string("Rule pattern."),
                             "field": string("description or counterparty."), "match": string("contains, equals, startsWith or endsWith."),
                             "priority": integer("Rule priority; higher runs first."), "ruleId": uuid("Rule id."),

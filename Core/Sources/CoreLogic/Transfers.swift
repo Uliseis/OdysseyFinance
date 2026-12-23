@@ -271,6 +271,7 @@ extension CoreLogic {
             guard amountEur > 0 else { throw Transactions.MutationError.amountMustBePositive }
             guard !source.archived, !target.archived else { throw PairError.accountArchived }
             guard source.space?.id == target.space?.id else { throw PairError.differentSpace }
+            try Categories.requireSide(category, business: Categories.isBusiness(source))
 
             let group = TransferGroup()
             ctx.insert(group)

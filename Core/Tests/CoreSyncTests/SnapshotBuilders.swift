@@ -77,7 +77,7 @@ enum Build {
     ) -> CategorySnapshot {
         CategorySnapshot(
             id: id, name: "Food", parentId: nil, kind: "expense",
-            color: "#ff8800", createdAt: epoch, clock: clock
+            color: "#ff8800", isBusiness: true, createdAt: epoch, clock: clock
         )
     }
 

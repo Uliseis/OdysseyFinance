@@ -172,6 +172,7 @@ public enum RecordCoding {
         r["parentId"] = s.parentId?.uuidString as CKRecordValue?
         r["kind"] = s.kind as CKRecordValue
         r["color"] = s.color as CKRecordValue?
+        r["isBusiness"] = s.isBusiness as CKRecordValue?
         r["createdAt"] = s.createdAt as CKRecordValue
         r["clock"] = s.clock as CKRecordValue
         return r
@@ -185,6 +186,7 @@ public enum RecordCoding {
             parentId: try optionalUUID(r, "parentId"),
             kind: try requireString(r, "kind"),
             color: optionalString(r, "color"),
+            isBusiness: r["isBusiness"] as? Bool,
             createdAt: try requireDate(r, "createdAt"),
             clock: try requireDate(r, "clock")
         )

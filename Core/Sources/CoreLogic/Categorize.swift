@@ -44,21 +44,22 @@ extension CoreLogic {
         }
 
         // Ports the category-rules/preview route: how many transactions a (pattern, field,
-        // matchType) would match, plus the most recent sample ids. Uses an unsaved rule.
+        // matchType) would match on the business or the personal side, plus the most recent sample ids. Uses an unsaved rule.
         @MainActor
         public static func preview(
             pattern: String, field: RuleField = .description, matchType: RuleMatch = .contains,
-            in ctx: ModelContext, sampleLimit: Int = 5
+            business: Bool = false, in ctx: ModelContext, sampleLimit: Int = 5
         ) throws -> Preview {
             let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return Preview(count: 0, sampleIds: []) }
             let probe = CategoryRule(pattern: trimmed, field: field, matchType: matchType)
             let matched = try ctx.fetch(FetchDescriptor<Transaction>(
                 sortBy: [SortDescriptor(\.bookedAt, order: .reverse)]
-            )).filter { matches(rule: probe, tx: $0) }
+            )).filter { Categories.isBusiness($0.account) == business && matches(rule: probe, tx: $0) }
             return Preview(count: matched.count, sampleIds: matched.prefix(sampleLimit).map(\.id))
         }
 
+        // A rule serves the side its category is on, so a business rule never sees a personal row.
         // Tie-break on equal priorities: createdAt ASC (older rule wins).
         // The TS source orders only by priority DESC; with ties undefined.
         @MainActor
@@ -74,6 +75,7 @@ extension CoreLogic {
                 ]
             ))
             if rules.isEmpty { return Result(updated: 0, scanned: 0) }
+            let rulesBySide = Dictionary(grouping: rules) { $0.category?.isBusiness == true }
 
             let fetched: [Transaction]
             if let ids = txIds, !ids.isEmpty {
@@ -89,7 +91,7 @@ extension CoreLogic {
             var updated = 0
             for tx in rows {
                 var matched: CategoryRule?
-                for rule in rules where matches(rule: rule, tx: tx) {
+                for rule in rulesBySide[Categories.isBusiness(tx.account)] ?? [] where matches(rule: rule, tx: tx) {
                     matched = rule
                     break
                 }

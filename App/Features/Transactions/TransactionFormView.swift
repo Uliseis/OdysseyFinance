@@ -30,6 +30,11 @@ struct TransactionFormView: View {
             ?? selectableAccounts.first { $0.id == edit.accountId }?.currency ?? "EUR"
     }
 
+    private var categoryChoices: [CoreModel.Category] {
+        let account = edit.existing?.account ?? selectableAccounts.first { $0.id == edit.accountId }
+        return categories.serving(business: CoreLogic.Categories.isBusiness(account), keeping: edit.existing?.category?.id)
+    }
+
     private var amount: Decimal? { CoreLogic.Transactions.parseAmount(edit.amountText) }
     private var isValid: Bool { (edit.existing != nil || edit.accountId != nil) && amount != nil }
 
@@ -84,7 +89,7 @@ struct TransactionFormView: View {
                     }
                     Picker("Category", selection: $edit.categoryId) {
                         Text("Uncategorized").tag(UUID?.none)
-                        ForEach(categories) { Text($0.name).tag(UUID?.some($0.id)) }
+                        ForEach(categoryChoices) { Text($0.name).tag(UUID?.some($0.id)) }
                     }
                 }
 

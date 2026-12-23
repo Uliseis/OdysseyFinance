@@ -107,6 +107,11 @@ struct TransactionsView: View {
         }
     }
 
+    private var scopeCategories: [CoreModel.Category] {
+        let scope = SpaceScope.resolve(rawCurrentId: currentSpaceId, spaces: spaces)
+        return categories.serving(business: scope.current?.isBusiness == true)
+    }
+
     private var categoryFilterMenu: some View {
         Menu {
             Button {
@@ -121,7 +126,7 @@ struct TransactionsView: View {
                       systemImage: categoryFilter == .some(nil) ? "checkmark" : "")
             }
             Divider()
-            ForEach(categories) { cat in
+            ForEach(scopeCategories) { cat in
                 Button {
                     categoryFilter = .some(cat.id)
                 } label: {
@@ -222,7 +227,8 @@ struct TransactionsView: View {
             }
             .sheet(item: $adding) { TransactionFormView(edit: $0) }
             .sheet(item: $categorizing) { tx in
-                CategoryPickerView(selectedId: tx.category?.id) { category in
+                CategoryPickerView(selectedId: tx.category?.id,
+                                   business: CoreLogic.Categories.isBusiness(tx.account)) { category in
                     try? CoreLogic.Categories.recategorize(tx, to: category, in: ctx)
                 }
             }
@@ -270,7 +276,13 @@ struct TransactionsView: View {
         .onChange(of: categoryFilter) { reload(keepingLoaded: false) }
         .onChange(of: showTransfers) { reload(keepingLoaded: false) }
         .onChange(of: showExcluded) { reload(keepingLoaded: false) }
-        .onChange(of: currentSpaceId) { reload(keepingLoaded: false) }
+        .onChange(of: currentSpaceId) {
+            // A category of the other side would leave the new space's list empty.
+            if case .some(.some(let id)) = categoryFilter, !scopeCategories.contains(where: { $0.id == id }) {
+                categoryFilter = nil
+            }
+            reload(keepingLoaded: false)
+        }
         .reloadOnModelChange { reload(keepingLoaded: true) }
     }
 

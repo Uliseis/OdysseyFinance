@@ -45,7 +45,7 @@ public final class BridgeReplica {
             createdAt: sp.createdAt, updatedAt: sp.updatedAt)) }, \.id)
 
         let categories = index(s.categories.map { c in inserted(CoreModel.Category(
-            id: c.id, name: c.name, kind: c.kind, color: c.color, createdAt: c.createdAt, updatedAt: c.clock)) }, \.id)
+            id: c.id, name: c.name, kind: c.kind, color: c.color, isBusiness: c.isBusiness, createdAt: c.createdAt, updatedAt: c.clock)) }, \.id)
         for c in s.categories { categories[c.id]?.parent = c.parentId.flatMap { categories[$0] } }
 
         for r in s.fxRates {

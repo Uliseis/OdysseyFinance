@@ -18,26 +18,22 @@ struct ManageRulesView: View {
     var body: some View {
         Group {
             List {
-                Section {
-                    ForEach(rules) { rule in
-                        Button {
-                            editing = RuleEdit(rule)
-                        } label: {
-                            RuleRow(rule: rule)
-                        }
-                        .tint(.primary)
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                pendingDelete = rule
-                                confirmingDelete = true
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
+                let business = rules(business: true)
+                if business.isEmpty {
+                    Section {
+                        rows(rules)
+                    } footer: {
+                        precedenceNote
                     }
-                    .onMove(perform: move)
-                } footer: {
-                    Text("Higher rules win. Manual categories are never overwritten.")
+                } else {
+                    Section("Personal") { rows(rules(business: false)) }
+                    Section {
+                        rows(business)
+                    } header: {
+                        Text("Business")
+                    } footer: {
+                        precedenceNote
+                    }
                 }
                 if !rules.isEmpty {
                     Section {
@@ -80,7 +76,36 @@ struct ManageRulesView: View {
         }
     }
 
-    private func move(from source: IndexSet, to destination: Int) {
+    private var precedenceNote: some View {
+        Text("Higher rules win. Manual categories are never overwritten.")
+    }
+
+    private func rules(business: Bool) -> [CategoryRule] {
+        rules.filter { ($0.category?.isBusiness == true) == business }
+    }
+
+    private func rows(_ rules: [CategoryRule]) -> some View {
+        ForEach(rules) { rule in
+            Button {
+                editing = RuleEdit(rule)
+            } label: {
+                RuleRow(rule: rule)
+            }
+            .tint(.primary)
+            .swipeActions(edge: .trailing) {
+                Button(role: .destructive) {
+                    pendingDelete = rule
+                    confirmingDelete = true
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
+        }
+        .onMove { move(rules, from: $0, to: $1) }
+    }
+
+    // The two sides never compete for a transaction, so each is numbered on its own.
+    private func move(_ rules: [CategoryRule], from source: IndexSet, to destination: Int) {
         var ordered = rules
         ordered.move(fromOffsets: source, toOffset: destination)
         try? CoreLogic.CategoryRules.reorder(ordered.map(\.id), in: ctx)
@@ -135,6 +160,8 @@ struct RuleEdit: Identifiable {
     // Set when the rule was seeded from a transaction, so that transaction can adopt the
     // category even though applyRules deliberately skips categorySource == .manual.
     var seedTxId: UUID?
+    // The seed's side: its rule can only file into categories of that side.
+    var seedBusiness: Bool?
 
     init() {
         id = UUID()
@@ -170,6 +197,10 @@ struct RuleEdit: Identifiable {
         matchType = .contains
         categoryId = tx.category?.id
         seedTxId = tx.id
+        let business = CoreLogic.Categories.isBusiness(tx.account)
+        seedBusiness = business
+        // A category left from the other side can't be the rule's.
+        if let category = tx.category, (category.isBusiness == true) != business { categoryId = nil }
     }
 }
 
@@ -209,7 +240,14 @@ struct RuleEditView: View {
                 Section {
                     Picker("Category", selection: $edit.categoryId) {
                         Text("Choose…").tag(UUID?.none)
-                        ForEach(categories) { Text($0.name).tag(UUID?.some($0.id)) }
+                        if let business = edit.seedBusiness {
+                            options(categories.serving(business: business))
+                        } else if businessCategories.isEmpty {
+                            options(categories)
+                        } else {
+                            Section("Personal") { options(categories.serving(business: false)) }
+                            Section("Business") { options(businessCategories) }
+                        }
                     }
                 }
             }
@@ -228,13 +266,26 @@ struct RuleEditView: View {
         }
     }
 
-    private var previewKey: String { "\(edit.pattern)|\(edit.field.rawValue)|\(edit.matchType.rawValue)" }
+    private var businessCategories: [CoreModel.Category] { categories.serving(business: true) }
+
+    private func options(_ categories: [CoreModel.Category]) -> some View {
+        ForEach(categories) { Text($0.name).tag(UUID?.some($0.id)) }
+    }
+
+    private var isBusiness: Bool {
+        categories.first { $0.id == edit.categoryId }.map { $0.isBusiness == true } ?? edit.seedBusiness ?? false
+    }
+
+    private var previewKey: String {
+        "\(edit.pattern)|\(edit.field.rawValue)|\(edit.matchType.rawValue)|\(isBusiness)"
+    }
 
     // Debounced: preview scans every transaction, so don't run it on each keystroke.
     private func refreshPreview() async {
         guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
         previewCount = (try? CoreLogic.Categorize.preview(
-            pattern: edit.pattern, field: edit.field, matchType: edit.matchType, in: ctx))?.count
+            pattern: edit.pattern, field: edit.field, matchType: edit.matchType,
+            business: isBusiness, in: ctx))?.count
     }
 
     private func save() {

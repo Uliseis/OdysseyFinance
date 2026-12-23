@@ -40,6 +40,15 @@ final class SnapshotCodingTests: XCTestCase {
         XCTAssertNil(decoded.isBusiness)
     }
 
+    func test_categoryJSONWithoutBusiness_decodesAsNil() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(Build.category())) as? [String: Any])
+        json["isBusiness"] = nil
+        let decoded = try JSONDecoder().decode(
+            CategorySnapshot.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(decoded.isBusiness)
+    }
+
     // A bridge file written before the broker cash anchor existed still decodes.
     func test_accountJSONWithoutBrokerCashAnchor_decodesAsNil() throws {
         let snap = Build.account()

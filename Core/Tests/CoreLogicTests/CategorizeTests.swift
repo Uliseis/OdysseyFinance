@@ -303,4 +303,35 @@ final class CategorizeTests: XCTestCase {
         XCTAssertNil(tx.category)
         XCTAssertEqual(tx.categorySource, .bank)
     }
+
+    // MARK: - Business side
+
+    // The same merchant on both sides: each row gets its own side's rule, whatever the priorities.
+    func testRulesOnlySeeTheirOwnSide() throws {
+        let ctx = try makeContext()
+        let company = AccountSpace(name: "Company", isBusiness: true)
+        ctx.insert(company)
+        let personal = makeAccount(ctx), business = makeAccount(ctx)
+        business.space = company
+        let subscriptions = makeCategory(ctx, name: "Subscriptions"), software = makeCategory(ctx, name: "Software")
+        software.isBusiness = true
+        _ = makeRule(ctx, pattern: "codehost", category: subscriptions, priority: 10)
+        _ = makeRule(ctx, pattern: "codehost", category: software, priority: -1000)
+        _ = makeRule(ctx, pattern: "payroll", category: software, priority: 99)
+        _ = makeRule(ctx, pattern: "bakery", category: subscriptions, priority: 99)
+
+        let mine = makeTx(ctx, account: personal, description: "CODEHOST INC")
+        let theirs = makeTx(ctx, account: business, description: "CODEHOST INC")
+        let personalPayroll = makeTx(ctx, account: personal, description: "PAYROLL")
+        let businessBakery = makeTx(ctx, account: business, description: "BAKERY")
+        try ctx.save()
+
+        XCTAssertEqual(try CoreLogic.Categorize.applyRulesToTransactions(in: ctx).updated, 2)
+        XCTAssertEqual(mine.category?.id, subscriptions.id)
+        XCTAssertEqual(theirs.category?.id, software.id)
+        XCTAssertNil(personalPayroll.category)
+        XCTAssertNil(businessBakery.category)
+        XCTAssertEqual(try CoreLogic.Categorize.preview(pattern: "codehost", in: ctx).sampleIds, [mine.id])
+        XCTAssertEqual(try CoreLogic.Categorize.preview(pattern: "codehost", business: true, in: ctx).sampleIds, [theirs.id])
+    }
 }

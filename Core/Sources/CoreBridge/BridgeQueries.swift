@@ -144,6 +144,7 @@ public enum BridgeQueries {
         public var field: RuleField
         public var matchType: RuleMatch
         public var category: String?
+        public var isBusiness: Bool
         public var priority: Int
     }
 
@@ -167,6 +168,7 @@ public enum BridgeQueries {
         public var id: UUID
         public var name: String
         public var kind: String
+        public var isBusiness: Bool
         public var parent: String?
         public var transactions: Int
     }
@@ -491,7 +493,7 @@ extension BridgeReplica {
             SortDescriptor(\.priority, order: .reverse), SortDescriptor(\.createdAt)]))
             .enumerated().map { i, r in
                 .init(order: i + 1, id: r.id, pattern: r.pattern, field: r.field, matchType: r.matchType,
-                      category: r.category?.name, priority: r.priority)
+                      category: r.category?.name, isBusiness: r.category?.isBusiness == true, priority: r.priority)
             }
     }
 
@@ -511,7 +513,7 @@ extension BridgeReplica {
 
     public func categories() throws -> [BridgeQueries.CategoryLine] {
         try ctx.fetch(FetchDescriptor<CoreModel.Category>(sortBy: [SortDescriptor(\.name)])).map {
-            .init(id: $0.id, name: $0.name, kind: $0.kind, parent: $0.parent?.name, transactions: $0.transactions.count)
+            .init(id: $0.id, name: $0.name, kind: $0.kind, isBusiness: $0.isBusiness == true, parent: $0.parent?.name, transactions: $0.transactions.count)
         }
     }
 

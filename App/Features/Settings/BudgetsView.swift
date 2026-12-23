@@ -147,7 +147,7 @@ private struct BudgetEditView: View {
                 Section {
                     Picker("Category", selection: $edit.categoryId) {
                         Text("Choose…").tag(UUID?.none)
-                        ForEach(categories) { Text($0.name).tag(UUID?.some($0.id)) }
+                        ForEach(categories.serving(business: false)) { Text($0.name).tag(UUID?.some($0.id)) }
                     }
                     LabeledContent("Amount (EUR)") {
                         TextField("Amount", text: $amountText)

@@ -180,4 +180,44 @@ final class BridgeExecutorTests: XCTestCase {
         XCTAssertEqual(reverted.ops.last?.status, .failed)
         XCTAssertEqual(f.bankRow.category?.name, "Refunds")
     }
+
+    func test_businessCategoriesAndRules_onlyServeBusinessSpaces() throws {
+        let f = try BridgeFixture()
+        let company = AccountSpace(name: "Company", isBusiness: true)
+        f.ctx.insert(company)
+        let account = Account(externalId: "company", type: .bank, institution: "Test", name: "Company", currency: "EUR")
+        f.ctx.insert(account)
+        account.space = company
+        let theirs = Transaction(account: account, externalId: "company-1", bookedAt: BridgeFixture.day(-1),
+                                 amount: -10, currency: "EUR", amountEur: -10, direction: .debit, description: "UNKNOWN CREDIT")
+        f.ctx.insert(theirs)
+        try f.ctx.save()
+        let mine = try row("UNKNOWN CREDIT", in: f.ctx).id == theirs.id
+            ? try XCTUnwrap(f.ctx.fetch(FetchDescriptor<Transaction>()).first {
+                $0.transactionDescription == "UNKNOWN CREDIT" && $0.id != theirs.id })
+            : try row("UNKNOWN CREDIT", in: f.ctx)
+
+        let ops = try BridgeCoding.decoder().decode([BridgeOp].self, from: Data("""
+        [{"op":"createCategory","name":"Software","business":true},
+         {"op":"createRule","pattern":"UNKNOWN","category":"Software"},
+         {"op":"applyRules"},
+         {"op":"categorize","txIds":["\(mine.id)"],"category":"Software"},
+         {"op":"createCategory","name":"Groceries","business":true}]
+        """.utf8))
+        let batch = BridgeBatch(summary: "", ops: ops)
+        XCTAssertEqual(try BridgeCoding.decoder().decode(BridgeBatch.self, from: BridgeCoding.encoder().encode(batch)).ops, ops)
+        let preview = try replica(f).preview(batch, now: now)
+        XCTAssertEqual(preview.outcome.ops.map(\.status), [.applied, .applied, .applied, .failed, .failed], "\(preview.outcome.ops)")
+
+        let before = mine.category?.id
+        let outcome = BridgeExecutor.run(batch, in: f.ctx, now: now)
+        XCTAssertEqual(outcome.ops.map(\.status), preview.outcome.ops.map(\.status))
+        XCTAssertTrue(outcome.ops[1].message.hasPrefix("Matches 1 "), outcome.ops[1].message)
+        XCTAssertEqual(theirs.category?.name, "Software")
+        XCTAssertEqual(mine.category?.id, before)
+
+        let copy = try replica(f)
+        XCTAssertEqual(try copy.categories().filter(\.isBusiness).map(\.name), ["Software"])
+        XCTAssertEqual(try copy.rules().filter(\.isBusiness).map(\.pattern), ["UNKNOWN"])
+    }
 }

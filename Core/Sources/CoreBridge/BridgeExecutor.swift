@@ -99,17 +99,22 @@ public enum BridgeExecutor {
                 ? "Already \(label(target))"
                 : "\(pending.count) of \(txs.count) rows → \(label(target))"
 
-        case .createCategory(let name, let kind, let parentName):
+        case .createCategory(let name, let kind, let parentName, let business):
             if let existing = try findCategories(named: name, in: ctx).first {
+                // Ops name categories, so one name can't serve both sides.
+                guard (existing.isBusiness == true) == business else {
+                    throw BridgeExecutorError.invalid(
+                        "\(existing.name) already exists as a \(existing.isBusiness == true ? "business" : "personal") category; pick another name")
+                }
                 step.message = "\(existing.name) already exists"
                 return
             }
             let parent = try parentName.map { try category(named: $0, in: ctx) }
-            let created = try CoreLogic.Categories.create(name: name, kind: kind, parent: parent, in: ctx, now: now)
+            let created = try CoreLogic.Categories.create(name: name, kind: kind, parent: parent, isBusiness: business, in: ctx, now: now)
             step.changes = [BridgeChange(id: created.id, label: created.name, before: nil,
-                                         after: kind.rawValue + (parent.map { " under \($0.name)" } ?? ""))]
+                                         after: (business ? "business " : "") + kind.rawValue + (parent.map { " under \($0.name)" } ?? ""))]
             step.undo = [.deleteCategory(id: created.id)]
-            step.message = "New \(kind.rawValue) category \(created.name)"
+            step.message = "New \(business ? "business " : "")\(kind.rawValue) category \(created.name)"
 
         case .createRule(let pattern, let categoryName, let field, let match, let priority):
             let target = try category(named: categoryName, in: ctx)
@@ -122,7 +127,7 @@ public enum BridgeExecutor {
                 step.message = "A rule for \(trimmed) → \(target.name) already exists"
                 return
             }
-            let matching = try CoreLogic.Categorize.preview(pattern: trimmed, field: field, matchType: match, in: ctx).count
+            let matching = try CoreLogic.Categorize.preview(pattern: trimmed, field: field, matchType: match, business: target.isBusiness == true, in: ctx).count
             let rule = try CoreLogic.CategoryRules.create(
                 pattern: trimmed, category: target, field: field, matchType: match, priority: priority, in: ctx, now: now)
             step.changes = [BridgeChange(id: rule.id, label: ruleLabel(rule), before: nil, after: "priority \(priority)")]
