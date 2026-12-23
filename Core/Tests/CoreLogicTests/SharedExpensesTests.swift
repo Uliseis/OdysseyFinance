@@ -192,10 +192,10 @@ final class SharedExpensesTests: XCTestCase {
         let p = S.makeTx(
             ctx, account: joint, amount: 100, amountEur: 100, direction: .debit, bookedAt: t0
         )
-        // Reimbursement 70 days later (> 60-day window)
+        // Reimbursement 121 days later (> 120-day window)
         let r = S.makeTx(
             ctx, account: roommate, amount: 50, amountEur: 50, direction: .credit,
-            bookedAt: t0.addingTimeInterval(70 * 86_400)
+            bookedAt: t0.addingTimeInterval(121 * 86_400)
         )
         try ctx.save()
         XCTAssertThrowsError(
@@ -203,7 +203,7 @@ final class SharedExpensesTests: XCTestCase {
         ) { error in
             XCTAssertEqual(
                 error as? SE.Error,
-                .reimbursementOutsideWindow(txId: r.id, windowDays: 60)
+                .reimbursementOutsideWindow(txId: r.id, windowDays: 120)
             )
         }
     }
@@ -379,7 +379,7 @@ final class SharedExpensesTests: XCTestCase {
         )
         let outOfWindow = S.makeTx(
             ctx, account: acc, amount: 30, amountEur: 30, direction: .credit,
-            bookedAt: t0.addingTimeInterval(100 * 86_400)
+            bookedAt: t0.addingTimeInterval(121 * 86_400)
         )
         let crossSpaceTx = S.makeTx(
             ctx, account: crossSpace, amount: 30, amountEur: 30, direction: .credit,
@@ -462,7 +462,40 @@ final class SharedExpensesTests: XCTestCase {
         XCTAssertEqual(primaryHit?.existingReimbursed, 50)
     }
 
+    func testCandidatesLeftOutByTheLimitAreTheFurthestAway() throws {
+        let (ctx, _, joint, _) = try happyPathContext()
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        func row(_ direction: TxDirection, day: Double) -> Transaction {
+            S.makeTx(ctx, account: joint, amount: 10, amountEur: 10, direction: direction,
+                     bookedAt: t0.addingTimeInterval(day * 86_400))
+        }
+        let credit = row(.credit, day: 0)
+        let debits = [-119, -2, 1, 90].map { row(.debit, day: $0) }
+        try ctx.save()
+        XCTAssertEqual(
+            try SE.findCandidateRefundedExpenses(creditTxId: credit.id, query: "", in: ctx, limit: 2).map(\.id),
+            [debits[2].id, debits[1].id])
+
+        let credits = [-90, 3, 100].map { row(.credit, day: $0) }
+        try ctx.save()
+        XCTAssertEqual(
+            try SE.findCandidateReimbursements(primaryTxId: debits[2].id, query: "", in: ctx, limit: 2).map(\.id),
+            [credits[1].id, credit.id])
+    }
+
     // MARK: - createGroupFromCredit (income matched to N expenses)
+
+    func testARepaymentCoversAnExpenseFromFourMonthsBefore() throws {
+        let (ctx, _, joint, _) = try happyPathContext()
+        let at = Date(timeIntervalSince1970: 1_750_000_000)
+        let credit = S.makeTx(ctx, account: joint, amount: 10, amountEur: 10, direction: .credit, bookedAt: at)
+        let expense = S.makeTx(ctx, account: joint, amount: -10, amountEur: -10, direction: .debit,
+                               bookedAt: at.addingTimeInterval(-120 * 86_400))
+        try ctx.save()
+        XCTAssertNoThrow(try SE.createGroupFromCredit(
+            .init(label: "X", creditTxId: credit.id, expenseTxIds: [expense.id]), in: ctx))
+    }
+
 
     func testCreateFromCreditBundlesSeveralExpensesAndNetsOut() throws {
         let (ctx, _, joint, roommate) = try happyPathContext()
