@@ -375,6 +375,22 @@ final class EBSyncTests: XCTestCase {
         XCTAssertEqual(api.txDatesAsked, ["2024-06-10", "2026-06-03"])
     }
 
+    func testRowsAnImportedStatementCoversAreNotAddedAgain() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-06-10T12:00:00Z")!
+        let ctx = try S.makeContext()
+        let connection = makeConnection(ctx)
+        let account = makeLinkedAccount(ctx, connection: connection)
+        let api = StubAPI(session: makeSession())
+        api.details[Self.uid] = details()
+        for (day, inserted) in [("2026-06-02", 0), ("2026-06-01", 1)] {
+            api.txPages[Self.uid] = [txPage([("a", "10.00", "DBIT")])] // booked on 2026-06-01
+            account.metadataJSON = Data(#"{"historyUntil":"\#(day)T00:00:00Z"}"#.utf8)
+            let result = try await Sync.sync(connection: connection, api: api, in: ctx, now: now)
+            XCTAssertEqual(result.transactionsInserted, inserted, day)
+        }
+        XCTAssertTrue(String(decoding: account.metadataJSON ?? Data(), as: UTF8.self).contains("historyUntil"))
+    }
+
     func testAFailedFirstFetchAsksForTheWholeHistoryAgain() async throws {
         let now = ISO8601DateFormatter().date(from: "2026-06-10T12:00:00Z")!
         let ctx = try S.makeContext()

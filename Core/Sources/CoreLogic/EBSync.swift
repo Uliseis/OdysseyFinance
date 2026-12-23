@@ -480,6 +480,7 @@ extension CoreLogic {
             var pages = 0
             var historyRefused = false
             let limit = isoDate(now.addingTimeInterval(-Double(txLimitedLookbackDays) * 86_400))
+            let statementUntil = StatementImport.historyUntil(of: account) ?? .distantPast
             repeat {
                 let resp: TransactionsResponse
                 do {
@@ -495,6 +496,9 @@ extension CoreLogic {
                 }
                 for (index, t) in resp.transactions.enumerated() {
                     guard let amount = EBHelpers.signedAmount(t), amount != 0 else { continue }
+                    let bookedAt = EBHelpers.bookingDate(t) ?? now
+                    // An imported statement already gave everything before this day.
+                    if bookedAt < statementUntil { continue }
                     let fallbackId = "\(uid):\(t.bookingDate ?? t.valueDate ?? ""):\(t.transactionAmount.amount):\(t.creditDebitIndicator):\(t.entryReference ?? "p\(pages)-i\(index)")"
                     let externalId = EBHelpers.externalId(t, fallback: fallbackId)
                     let exists = try ctx.fetchCount(FetchDescriptor<Transaction>(
@@ -507,7 +511,7 @@ extension CoreLogic {
                     let tx = Transaction(
                         account: account,
                         externalId: externalId,
-                        bookedAt: EBHelpers.bookingDate(t) ?? now,
+                        bookedAt: bookedAt,
                         valueAt: EBHelpers.valueDate(t),
                         amount: amount,
                         currency: t.transactionAmount.currency,

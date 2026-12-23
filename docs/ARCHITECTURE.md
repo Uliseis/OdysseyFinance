@@ -76,6 +76,8 @@ A move between two of your own accounts must not count as spending or income. Th
 
 A card statement import (Revolut or Amex CSV, on a manual account) never re-adds a transfer leg. Revolut top-ups are dropped by row type. Amex rows carry no type. Its direct-debit row ("RECIBO ENVIADO A SU BANCO.") is dated days before the bank takes the money, so it is dropped whenever an enabled route targets the card, and the route books the payment when the debit lands. Any other payment is dropped when it matches a route mirror already on the card (same amount, within 7 days). Create the paying bank's route before importing the first statement that contains a payment.
 
+An Abanca account export goes into the bank-fed account it names, to give the history the bank's feed is too young for. It adds only rows from before the feed's first day, and only when the file holds that day's row. The day is kept on the account (`historyUntil`): from then on a sync skips anything older and no longer asks for the whole history. A row that can't be read, or a running balance that doesn't add up, refuses the file.
+
 `TransferInvariants` checks that every group balances and stays consistent across archive, exclude and space changes.
 
 Archiving an account unpairs every transfer it takes part in and deletes the route mirrors on either side, so the other legs count as income or spending again; `Accounts.archiveImpact` reads the same repair rules without applying them, and the account form and Claude's `archiveAccount` preview use it to say how many transfers, with which accounts, before anything changes.
