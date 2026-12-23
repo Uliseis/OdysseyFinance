@@ -23,6 +23,9 @@ final class EBSyncTests: XCTestCase {
         var sessionErrorIfCancelled: Error?
         var txErrorIfCancelled: Error?
         var lastTxQuery: EBTransactionQuery?
+        var txDatesAsked: [String] = []
+        // A bank that answers only from this date on.
+        var historyFrom: String?
         var whileSessionInFlight: (@MainActor () -> Void)?
 
         init(session: SessionResponse) { self.session = session }
@@ -43,6 +46,10 @@ final class EBSyncTests: XCTestCase {
             _ accountUid: String, query: EBTransactionQuery
         ) async throws -> TransactionsResponse {
             lastTxQuery = query
+            txDatesAsked.append(query.dateFrom ?? "")
+            if let historyFrom, query.dateFrom ?? "" < historyFrom {
+                throw EnableBankingError(status: 422, body: #"{"error":"WRONG_REQUEST_PARAMETERS"}"#)
+            }
             if let txError { throw txError }
             if Task.isCancelled, let txErrorIfCancelled { throw txErrorIfCancelled }
             var pages = txPages[accountUid] ?? []
@@ -207,7 +214,8 @@ final class EBSyncTests: XCTestCase {
     func testTimedOutAccountHoldsWatermarkSoNextRunRefetches() async throws {
         let ctx = try S.makeContext()
         let conn = makeConnection(ctx)
-        _ = makeLinkedAccount(ctx, connection: conn)
+        let account = makeLinkedAccount(ctx, connection: conn)
+        _ = S.makeTx(ctx, account: account, amount: -1, direction: .debit, bookedAt: .distantPast)
         conn.lastSyncAt = ISO8601DateFormatter().date(from: "2026-06-01T12:00:00Z")
 
         let api = StubAPI(session: makeSession())
@@ -332,6 +340,69 @@ final class EBSyncTests: XCTestCase {
             with: XCTUnwrap(old.metadataJSON)) as? [String: Any]
         XCTAssertEqual(meta?["replacedBy"] as? String, current.id.uuidString)
         XCTAssertEqual(try ctx.fetch(FetchDescriptor<Account>()).count, 1)
+    }
+
+    func testABankThatLimitsHistoryGivesWhatItCanAndIsAskedAgainAfterTheNextSignIn() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-06-10T12:00:00Z")!
+        let ctx = try S.makeContext()
+        let connection = makeConnection(ctx)
+        connection.lastSyncAt = now
+        let account = makeLinkedAccount(ctx, connection: connection)
+        account.metadataJSON = Data(#"{"fullSyncRequested":true}"#.utf8)
+        let api = StubAPI(session: makeSession())
+        api.details[Self.uid] = details()
+        api.historyFrom = "2026-03-12"
+        api.txPages[Self.uid] = [txPage([("a", "10.00", "DBIT")], continuation: "more"), txPage([("b", "5.00", "DBIT")])]
+
+        let first = try await Sync.sync(connection: connection, api: api, in: ctx, now: now)
+        XCTAssertEqual(first.errors, [])
+        XCTAssertEqual(first.transactionsInserted, 2)
+        XCTAssertEqual(api.txDatesAsked, ["2024-06-10", "2026-03-13", "2026-03-13"])
+
+        api.txDatesAsked = []
+        _ = try await Sync.sync(connection: connection, api: api, in: ctx, now: now.addingTimeInterval(60))
+        XCTAssertEqual(api.txDatesAsked, ["2026-06-03"], "not asked again in the same session")
+
+        // Signed in again: the whole history is given this time, and not asked for once more.
+        let later = now.addingTimeInterval(3_600)
+        connection.metadataJSON = try JSONSerialization.data(
+            withJSONObject: ["sessionStartedAt": ISO8601DateFormatter().string(from: later)])
+        api.historyFrom = nil
+        api.txDatesAsked = []
+        for minute in [1.0, 2.0] {
+            _ = try await Sync.sync(connection: connection, api: api, in: ctx, now: later.addingTimeInterval(minute * 60))
+        }
+        XCTAssertEqual(api.txDatesAsked, ["2024-06-10", "2026-06-03"])
+    }
+
+    func testAFailedFirstFetchAsksForTheWholeHistoryAgain() async throws {
+        let now = ISO8601DateFormatter().date(from: "2026-06-10T12:00:00Z")!
+        let ctx = try S.makeContext()
+        let connection = makeConnection(ctx)
+        connection.lastSyncAt = now
+        let account = makeLinkedAccount(ctx, connection: connection)
+        account.metadataJSON = Data(#"{"fullSyncRequested":true}"#.utf8)
+        let api = StubAPI(session: makeSession())
+        api.details[Self.uid] = details()
+        api.txError = URLError(.timedOut)
+        let failed = try await Sync.sync(connection: connection, api: api, in: ctx, now: now)
+        XCTAssertEqual(failed.errors.count, 1)
+        // One that already lost its request, as an account without rows, asks for it too.
+        account.metadataJSON = nil
+        api.txError = nil
+        api.txDatesAsked = []
+        _ = try await Sync.sync(connection: connection, api: api, in: ctx, now: now)
+        XCTAssertEqual(api.txDatesAsked, ["2024-06-10"])
+    }
+
+    func testABlankBankNameFallsBackToTheIban() async throws {
+        let ctx = try S.makeContext()
+        let connection = makeConnection(ctx)
+        let account = makeLinkedAccount(ctx, connection: connection)
+        let api = StubAPI(session: makeSession())
+        api.details[Self.uid] = details(name: "")
+        _ = try await Sync.sync(connection: connection, api: api, in: ctx)
+        XCTAssertEqual(account.name, "ES1234")
     }
 
     private func markBusiness(_ connection: Connection) {

@@ -112,7 +112,7 @@ extension CoreLogic {
             if let valid = session.access?.validUntil, let date = parseISO(valid) {
                 connection.expiresAt = date
             }
-            var meta: [String: Any] = ["sessionStatus": status]
+            var meta: [String: Any] = ["sessionStatus": status, "sessionStartedAt": iso.string(from: now)]
             if let aspsp = session.aspsp {
                 meta["aspsp"] = ["name": aspsp.name, "country": aspsp.country]
             }
@@ -129,6 +129,11 @@ extension CoreLogic {
 
         public static func storedCountry(of connection: Connection) -> String? {
             metadata(of: connection)["country"] as? String
+        }
+
+        // When the bank was last signed in to; nil for a session from before this was kept.
+        static func sessionStartedAt(of connection: Connection) -> Date? {
+            (metadata(of: connection)["sessionStartedAt"] as? String).flatMap(parseISO)
         }
 
         // Connections from before the choice existed are all personal.
