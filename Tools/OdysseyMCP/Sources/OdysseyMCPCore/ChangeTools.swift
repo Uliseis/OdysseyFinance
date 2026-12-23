@@ -26,9 +26,7 @@ extension ToolCatalog {
             - createSharedGroup {label, primaryTxId, reimbursementTxIds} · deleteSharedGroup {groupId}
             - recordValuation {accountId, asOf, marketValueEur, cashValueEur?, notes?}
             - importStatement {accountId, csvPath (a file on this Mac) or csv} (Revolut or Amex CSV into a manual \
-            account: new rows, quick-adds matched, duplicates skipped; unmatched quick-adds are listed. Or Abanca's \
-            account export into that same bank-fed account: only the rows from before the first day the bank gives; \
-            the file has to reach that day)
+            account: new rows, quick-adds matched, duplicates skipped; unmatched quick-adds are listed)
             - deleteTransactions {txIds} (transfer legs must be unpaired first)
             - adoptFeed {feedAccountId, manualAccountId} (fold a discovered bank account into the manual one)
             - undoPensionSplit {debitTxId} (the internal-transfer leg of an automatic pension split)

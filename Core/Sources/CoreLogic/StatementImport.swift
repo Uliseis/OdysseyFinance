@@ -3,8 +3,7 @@ import SwiftData
 import CoreModel
 
 extension CoreLogic {
-    // Monthly statement import for a manual card account (Revolut or Amex CSV), and the older
-    // history of a bank-fed one (Abanca CSV, `importHistory`). For a card, rows the user
+    // Monthly statement import for a manual card account (Revolut or Amex CSV). Rows the user
     // already quick-added during the month are matched by content — same amount, within
     // matchWindow — and upgraded to the statement's externalId, so the next import is a plain
     // id dedupe and the user's merchant naming and category survive. Only genuinely new
@@ -35,9 +34,6 @@ extension CoreLogic {
         public enum ImportError: Error, Equatable {
             case notManualAccount
             case archived
-            case notBankAccount
-            case otherAccount
-            case noOverlap
         }
 
         public static let matchWindow: TimeInterval = 3 * 86_400
@@ -52,10 +48,9 @@ extension CoreLogic {
         public static func importCSV(
             _ text: String, into account: Account, in ctx: ModelContext, now: Date = .now
         ) throws -> Summary {
+            guard CoreLogic.Accounts.isManual(account) else { throw ImportError.notManualAccount }
             guard !account.archived else { throw ImportError.archived }
             let parsed = try StatementCSV.parse(text)
-            if parsed.format == .abanca { return try importHistory(parsed, into: account, in: ctx, now: now) }
-            guard CoreLogic.Accounts.isManual(account) else { throw ImportError.notManualAccount }
 
             var summary = Summary()
             summary.parsed = parsed.rows.count + parsed.skippedTransfers + parsed.skippedNotCompleted
@@ -135,63 +130,9 @@ extension CoreLogic {
                     .sorted { $0.bookedAt < $1.bookedAt }
             }
 
-            try insert(fresh.indices.filter { !usedRows.contains($0) }.map { fresh[$0] }, into: account, in: ctx, now: now, &summary)
-            return summary
-        }
-
-        // What a bank's feed is too young to give: the statement's rows from before the first day
-        // the feed covers. From that day on the bank is the authority, and never before it, so a
-        // sync that reaches further back adds nothing twice.
-        @MainActor
-        private static func importHistory(
-            _ parsed: StatementCSV.Parsed, into account: Account, in ctx: ModelContext, now: Date
-        ) throws -> Summary {
-            guard !CoreLogic.Accounts.isManual(account) else { throw ImportError.notBankAccount }
-            guard let iban = parsed.iban, iban == account.iban else { throw ImportError.otherAccount }
-            let accountId = account.id
-            let existing = try ctx.fetch(FetchDescriptor<Transaction>(
-                predicate: #Predicate { $0.account?.id == accountId }))
-            let fed = existing.filter { !$0.externalId.hasPrefix(AbancaCSV.prefix) }
-            // The first day the bank gives has to be in the file, or there could be a hole between them.
-            guard let since = historyUntil(of: account) ?? fed.map(\.bookedAt).min(),
-                  let joint = fed.filter({ $0.bookedAt >= since }).min(by: { $0.bookedAt < $1.bookedAt }),
-                  parsed.rows.contains(where: { $0.startedAt == joint.bookedAt && $0.amount == joint.amount })
-            else { throw ImportError.noOverlap }
-
-            let known = Set(existing.map(\.externalId))
-            let fresh = parsed.rows.filter { $0.startedAt < since && !known.contains($0.externalId) }
-            var summary = Summary()
-            summary.parsed = parsed.rows.count
-            summary.skippedDuplicate = parsed.rows.count - fresh.count
-
-            var meta = metadata(account)
-            meta[historyUntilKey] = iso.string(from: since)
-            meta["fullSyncRequested"] = nil
-            meta["historyRefusedAt"] = nil
-            account.metadataJSON = try JSONSerialization.data(withJSONObject: meta)
-            try insert(fresh, into: account, in: ctx, now: now, &summary)
-            return summary
-        }
-
-        private static let historyUntilKey = "historyUntil"
-        nonisolated(unsafe) private static let iso = ISO8601DateFormatter()
-
-        // The first day the bank's feed covers, once a statement gave what came before.
-        static func historyUntil(of account: Account) -> Date? {
-            (metadata(account)[historyUntilKey] as? String).flatMap(iso.date(from:))
-        }
-
-        private static func metadata(_ account: Account) -> [String: Any] {
-            account.metadataJSON.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-        }
-
-        @MainActor
-        private static func insert(
-            _ rows: [StatementCSV.Row], into account: Account, in ctx: ModelContext, now: Date, _ summary: inout Summary
-        ) throws {
             let isEur = account.currency.uppercased() == "EUR"
             var insertedIds: [UUID] = []
-            for row in rows {
+            for (r, row) in fresh.enumerated() where !usedRows.contains(r) {
                 let tx = Transaction(
                     account: account,
                     externalId: row.externalId,
@@ -213,6 +154,7 @@ extension CoreLogic {
             if !insertedIds.isEmpty {
                 summary.categorized = try Categorize.applyRulesToTransactions(in: ctx, txIds: insertedIds).updated
             }
+            return summary
         }
 
         @MainActor
