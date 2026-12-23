@@ -49,6 +49,8 @@ extension CoreLogic {
         static let txPageLimit = 50
         static let txLookbackDays = 730
         static let txIncrementalOverlapDays = 7
+        // The furthest back a bank that limits its history to 90 days answers, with a day to spare.
+        static let txLimitedLookbackDays = 89
         // A background task that runs out of time cancels the sync; the runs it cut short say so.
         static let cutOff = "cut off: iOS stopped the sync before this bank finished"
 
@@ -376,8 +378,9 @@ extension CoreLogic {
                 ?? EBHelpers.normalizeCurrency(sessionAccount.currency)
                 ?? EBHelpers.normalizeCurrency(interim?.balanceAmount.currency)
                 ?? "EUR"
-            let name = details.name ?? sessionAccount.name
-                ?? details.product ?? sessionAccount.product ?? iban ?? "Account"
+            let name = [details.name, sessionAccount.name, details.product, sessionAccount.product, iban]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty } ?? "Account"
             let institution = connection.institutionName ?? connection.institutionId ?? "Unknown"
             let balance = interim.flatMap { EBHelpers.decimal($0.balanceAmount.amount) }
             let discoveredMeta: [String: Any] = [
@@ -451,34 +454,49 @@ extension CoreLogic {
             }
 
             let prevMeta = metadata(of: account.metadataJSON)
-            let fullSync = prevMeta["fullSyncRequested"] as? Bool == true
+            let accountId = account.id
+            // Many banks give their full history only for a while after signing in, so one that
+            // refused it is asked again after the next sign-in, not on every sync.
+            let refusedThisSession = (prevMeta["historyRefusedAt"] as? String).flatMap(isoFormatter.date(from:))
+                .map { $0 >= EBConnect.sessionStartedAt(of: connection) ?? .distantPast } ?? false
+            let wantsHistory = try prevMeta["fullSyncRequested"] as? Bool == true
+                || ctx.fetchCount(FetchDescriptor<Transaction>(predicate: #Predicate { $0.account?.id == accountId })) == 0
+            let fullSync = wantsHistory && !refusedThisSession
             let currencyOverridden = prevMeta["currencyOverride"] as? Bool == true
             account.name = name
             if !currencyOverridden { account.currency = currency }
             account.iban = iban
             if let balance { account.balance = balance }
             account.balanceUpdatedAt = now
-            var merged = prevMeta.merging(discoveredMeta) { _, new in new }
-            if fullSync { merged.removeValue(forKey: "fullSyncRequested") }
-            account.metadataJSON = try? JSONSerialization.data(withJSONObject: merged)
+            mergeMetadata(discoveredMeta, into: account)
             try ctx.saveTouchingChanges()
 
-            let dateFrom = fullSync
+            var dateFrom = fullSync
                 ? isoDate(now.addingTimeInterval(-Double(txLookbackDays) * 86_400))
                 : computeDateFrom(lastSyncAt: connection.lastSyncAt, now: now)
 
             var insertedIds: [UUID] = []
             var continuationKey: String?
             var pages = 0
+            var historyRefused = false
+            let limit = isoDate(now.addingTimeInterval(-Double(txLimitedLookbackDays) * 86_400))
             repeat {
-                let resp = try await api.getAccountTransactions(uid, query: EBTransactionQuery(
-                    dateFrom: dateFrom, transactionStatus: "BOOK",
-                    continuationKey: continuationKey, strategy: "longest"))
+                let resp: TransactionsResponse
+                do {
+                    resp = try await api.getAccountTransactions(uid, query: EBTransactionQuery(
+                        dateFrom: dateFrom, transactionStatus: "BOOK",
+                        continuationKey: continuationKey, strategy: "longest"))
+                } catch let error as EnableBankingError
+                    where error.status == 422 && error.body.contains("WRONG_REQUEST_PARAMETERS")
+                    && pages == 0 && dateFrom < limit {
+                    dateFrom = limit
+                    historyRefused = true
+                    continue
+                }
                 for (index, t) in resp.transactions.enumerated() {
                     guard let amount = EBHelpers.signedAmount(t), amount != 0 else { continue }
                     let fallbackId = "\(uid):\(t.bookingDate ?? t.valueDate ?? ""):\(t.transactionAmount.amount):\(t.creditDebitIndicator):\(t.entryReference ?? "p\(pages)-i\(index)")"
                     let externalId = EBHelpers.externalId(t, fallback: fallbackId)
-                    let accountId = account.id
                     let exists = try ctx.fetchCount(FetchDescriptor<Transaction>(
                         predicate: #Predicate {
                             $0.account?.id == accountId && $0.externalId == externalId
@@ -504,7 +522,14 @@ extension CoreLogic {
                 }
                 continuationKey = resp.continuationKey
                 pages += 1
-            } while continuationKey != nil && pages < txPageLimit
+            } while (historyRefused && pages == 0) || (continuationKey != nil && pages < txPageLimit)
+            // Only once the rows are in, so a failed fetch asks for the history again.
+            if fullSync {
+                var meta = metadata(of: account.metadataJSON)
+                meta["fullSyncRequested"] = historyRefused ? true : nil
+                meta["historyRefusedAt"] = historyRefused ? isoFormatter.string(from: now) : nil
+                account.metadataJSON = try? JSONSerialization.data(withJSONObject: meta)
+            }
             try ctx.saveTouchingChanges()
             return insertedIds
         }
