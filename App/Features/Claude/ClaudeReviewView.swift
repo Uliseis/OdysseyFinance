@@ -32,22 +32,25 @@ struct ClaudeReviewView: View {
                         }
                     }
                 }
-                Section("Effect") {
-                    ClaudeEffectRow(title: "Net Worth", before: item.preview.before.netWorth, after: item.preview.after.netWorth)
-                    ClaudeEffectRow(title: "Income This Month", before: item.preview.before.cycleIncome, after: item.preview.after.cycleIncome)
-                    ClaudeEffectRow(title: "Spending This Month", before: item.preview.before.cycleExpense, after: item.preview.after.cycleExpense)
-                    LabeledContent("Uncategorized",
-                                   value: "\(item.preview.before.uncategorized) → \(item.preview.after.uncategorized)")
-                }
-                if !item.preview.months.isEmpty {
-                    Section {
-                        ForEach(item.preview.months, id: \.start) { month in
-                            ClaudeMonthRow(month: month)
+                ForEach(item.preview.effects) { effect in
+                    Section("Effect on \(effect.space)") {
+                        ClaudeEffectRow(title: "Net Worth", before: effect.before.netWorth, after: effect.after.netWorth)
+                        ClaudeEffectRow(title: "Income This Month", before: effect.before.cycleIncome, after: effect.after.cycleIncome)
+                        ClaudeEffectRow(title: "Spending This Month", before: effect.before.cycleExpense, after: effect.after.cycleExpense)
+                        LabeledContent("Uncategorized", value: effect.before.uncategorized == effect.after.uncategorized
+                            ? "\(effect.after.uncategorized)"
+                            : "\(effect.before.uncategorized) → \(effect.after.uncategorized)")
+                    }
+                    if !effect.monthsChanged.isEmpty {
+                        Section {
+                            ForEach(effect.monthsChanged, id: \.start) { month in
+                                ClaudeMonthRow(month: month)
+                            }
+                        } header: {
+                            Text("Months Affected in \(effect.space)")
+                        } footer: {
+                            Text("Every month whose income or spending this batch changes.")
                         }
-                    } header: {
-                        Text("Months Affected")
-                    } footer: {
-                        Text("Every pay cycle whose income or spending this batch changes.")
                     }
                 }
                 ForEach(outcome.ops, id: \.index) { op in

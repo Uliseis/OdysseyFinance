@@ -456,6 +456,26 @@ extension BridgeReplica {
         return s.flow.map { month($0, cycle(of: scope.current)) }
     }
 
+    // Every space's figures over the last `months` cycles, the current one included.
+    func figures(months: Int, now: Date) throws -> [(id: UUID, name: String, effect: BridgeEffect, flow: [BridgeQueries.Month])] {
+        guard let defaultId = try resolveSpace(nil)?.defaultId else { return [] }
+        var uncategorized: [UUID: Int] = [:]
+        for t in try ctx.fetch(FetchDescriptor<Transaction>())
+        where Self.needsCategory(t) && CoreLogic.AccountStatus.isCountedInCashNetWorth(t.account) {
+            uncategorized[t.account?.space?.id ?? defaultId, default: 0] += 1
+        }
+        return try ctx.fetch(FetchDescriptor<AccountSpace>(sortBy: [SortDescriptor(\.sortOrder)])).map { space in
+            let cycle = cycle(of: space)
+            let summary = try CoreLogic.Dashboard.summary(
+                spaceId: space.id, defaultSpaceId: defaultId, months: months, now: now, cycle: cycle, in: ctx)
+            let flow = summary?.flow.map { month($0, cycle) } ?? []
+            return (space.id, space.name, BridgeEffect(
+                netWorth: toCents(summary?.totalNetWorth ?? 0), cycleIncome: flow.last?.income ?? 0,
+                cycleExpense: flow.last?.expense ?? 0, cycleNet: flow.last?.net ?? 0,
+                uncategorized: uncategorized[space.id] ?? 0), flow)
+        }
+    }
+
     // Spending per category in the space's cycle that contains `date`, net of refunds.
     public func categoryBreakdown(containing date: Date, spaceId: UUID? = nil) throws -> [BridgeQueries.CategoryTotal] {
         guard let scope = try resolveSpace(spaceId), let s = try CoreLogic.Dashboard.summary(

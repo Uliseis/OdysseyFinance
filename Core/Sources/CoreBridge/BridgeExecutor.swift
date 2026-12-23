@@ -877,7 +877,7 @@ public enum BridgeExecutor {
     }
 }
 
-// What a batch does to the figures the user watches.
+// A space's figures, before or after a batch.
 public struct BridgeEffect: Codable, Sendable, Equatable {
     public var netWorth: Decimal
     public var cycleIncome: Decimal
@@ -896,12 +896,20 @@ public struct MonthChange: Codable, Sendable, Equatable {
     public var expenseAfter: Decimal
 }
 
-public struct BatchPreview: Codable, Sendable, Equatable {
-    public var outcome: BatchOutcome
+// What a batch does to the figures of one space.
+public struct SpaceEffect: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var space: String
     public var before: BridgeEffect
     public var after: BridgeEffect
     // Every cycle that moves, oldest first: route edits and transfer pairing reach back in time.
-    public var months: [MonthChange] = []
+    public var monthsChanged: [MonthChange]
+}
+
+public struct BatchPreview: Codable, Sendable, Equatable {
+    public var outcome: BatchOutcome
+    // The spaces the batch touches; the selected one when it touches none, as a new rule does.
+    public var effects: [SpaceEffect]
 }
 
 @MainActor
@@ -909,16 +917,27 @@ extension BridgeReplica {
     // Applies the batch to this replica, so build a fresh replica for every preview.
     public func preview(_ batch: BridgeBatch, now: Date = .now) throws -> BatchPreview {
         let span = try cyclesOfHistory(now: now)
-        let before = try effect(now: now)
-        let flowBefore = try monthlyFlow(months: span, now: now)
+        let selected = try resolveSpace(nil)?.current.id
+        let before = try figures(months: span, now: now)
+        let homesBefore = try homes()
         let outcome = BridgeExecutor.run(batch, in: context, now: now)
-        let flowAfter = Dictionary(try monthlyFlow(months: span, now: now).map { ($0.start, $0) }, uniquingKeysWith: { a, _ in a })
-        let months = flowBefore.compactMap { old -> MonthChange? in
-            guard let new = flowAfter[old.start], new.income != old.income || new.expense != old.expense else { return nil }
-            return MonthChange(start: old.start, end: old.end, incomeBefore: old.income, incomeAfter: new.income,
-                               expenseBefore: old.expense, expenseAfter: new.expense)
+        let after = try figures(months: span, now: now)
+        // A deleted row is only known before, a new one only after.
+        let homesAfter = try homes()
+        let touched = Set(outcome.ops.flatMap(\.changes).compactMap(\.id).flatMap { [homesBefore[$0], homesAfter[$0]] }.compactMap { $0 })
+
+        let all = zip(before, after).map { old, new in
+            let flow = Dictionary(new.flow.map { ($0.start, $0) }, uniquingKeysWith: { a, _ in a })
+            return SpaceEffect(
+                id: old.id, space: old.name, before: old.effect, after: new.effect,
+                monthsChanged: old.flow.compactMap { month in
+                    guard let now = flow[month.start], now.income != month.income || now.expense != month.expense else { return nil }
+                    return MonthChange(start: month.start, end: month.end, incomeBefore: month.income, incomeAfter: now.income,
+                                       expenseBefore: month.expense, expenseAfter: now.expense)
+                })
         }
-        return BatchPreview(outcome: outcome, before: before, after: try effect(now: now), months: months)
+        let effects = all.filter { touched.contains($0.id) || $0.before != $0.after || !$0.monthsChanged.isEmpty }
+        return BatchPreview(outcome: outcome, effects: effects.isEmpty ? all.filter { $0.id == selected } : effects)
     }
 
     // From the oldest row to now, so a change to any past cycle shows up.
@@ -930,10 +949,12 @@ extension BridgeReplica {
         return min(max(months + 2, 1), 240)
     }
 
-    func effect(now: Date) throws -> BridgeEffect {
-        let o = try overview(now: now)
-        return BridgeEffect(
-            netWorth: o.netWorth, cycleIncome: o.currentPeriod?.income ?? 0, cycleExpense: o.currentPeriod?.expense ?? 0,
-            cycleNet: o.currentPeriod?.net ?? 0, uncategorized: o.uncategorizedCount)
+    // The space each account and transaction belongs to; one without a space is in the default.
+    private func homes() throws -> [UUID: UUID] {
+        let fallback = try resolveSpace(nil)?.defaultId
+        var homes: [UUID: UUID] = [:]
+        for a in try context.fetch(FetchDescriptor<Account>()) { homes[a.id] = a.space?.id ?? fallback }
+        for t in try context.fetch(FetchDescriptor<Transaction>()) { homes[t.id] = t.account.flatMap { homes[$0.id] } }
+        return homes
     }
 }
