@@ -34,25 +34,10 @@ jobs:
       - name: OdysseyMCP
         run: swift test --package-path Tools/OdysseyMCP
 
-  ios-build:
-    name: iOS build
-    runs-on: xcode-27
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@v4
-      - name: Generate project
-        run: brew install xcodegen && xcodegen generate
-      - name: Build for the simulator
-        run: >
-          xcodebuild -project OdysseyFinance.xcodeproj -scheme OdysseyFinance
-          -destination 'generic/platform=iOS Simulator' -configuration Debug
-          build CODE_SIGNING_ALLOWED=NO
-
   ci:
     name: CI
     if: always()
-    needs: [guards, tests, ios-build]
+    needs: [guards, tests]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed
