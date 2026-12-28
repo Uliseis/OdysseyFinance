@@ -37,6 +37,11 @@ enum UITestHooks {
         ProcessInfo.processInfo.environment["UITEST_SCROLL"]
     }
 
+    // Hold a value chart as if touched this far along it, 0 to 1 (UITEST_CHART_TOUCH=<share>).
+    static var chartTouch: Double? {
+        ProcessInfo.processInfo.environment["UITEST_CHART_TOUCH"].flatMap(Double.init)
+    }
+
     static var stock: String? {
         ProcessInfo.processInfo.environment["UITEST_STOCK"]
     }
