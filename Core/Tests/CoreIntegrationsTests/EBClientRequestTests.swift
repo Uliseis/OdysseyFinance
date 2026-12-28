@@ -29,6 +29,13 @@ final class EBClientRequestTests: XCTestCase {
         XCTAssertNil(dict["continuation_key"] ?? nil, "nil query values are dropped")
     }
 
+    // The bank-backed calls keep the session's two minutes.
+    func test_onlyTheSessionCheckGivesUpEarly() throws {
+        XCTAssertEqual(try client().sessionRequest("s").timeoutInterval, 20)
+        XCTAssertEqual(try client().sessionRequest("s").url?.path, "/sessions/s")
+        XCTAssertEqual(try client().makeRequest(path: "/accounts/a/transactions").timeoutInterval, 60, "URLRequest's default")
+    }
+
     func test_authHeaderAndAccept() throws {
         let req = try client().makeRequest(path: "/aspsps")
         XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer stub-token")
