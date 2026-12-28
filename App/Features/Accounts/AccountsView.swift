@@ -255,6 +255,7 @@ private struct AccountRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
         .opacity(account.excluded ? 0.55 : 1)
         .accessibilityElement(children: .combine)

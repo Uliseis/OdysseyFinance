@@ -32,6 +32,8 @@ struct InvestmentsModel {
     struct Row: Identifiable {
         let id: UUID
         let name: String
+        let institution: String
+        let symbol: String
         let group: String
         let valueEur: Decimal?
         let pnlEur: Decimal?
@@ -131,7 +133,8 @@ struct InvestmentsModel {
             let fundTrades = r.account.liveValueSource == fundsSource
                 ? try? CoreLogic.FundTrades.trades(for: r.account, in: ctx) : nil
             rows.append(Row(
-                id: r.account.id, name: r.account.displayName, group: r.group.name,
+                id: r.account.id, name: r.account.displayName, institution: r.account.institution,
+                symbol: r.account.type.icon, group: r.group.name,
                 valueEur: m?.valueEur, pnlEur: m?.pnlEur, pnlPct: m?.pnlPct,
                 contributionsSinceValueEur: m?.contributionsSinceValueEur ?? 0,
                 isLive: m?.isLive ?? false, isStale: m?.isStale ?? false,

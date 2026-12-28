@@ -87,6 +87,7 @@ struct OdysseyFinanceApp: App {
         WindowGroup {
             RootView()
                 .environment(syncEngine)
+                .task { await BankIcons.shared.refresh() }
                 .task {
                     upgradeKeyProtection()
                     // CKContainer init traps without the iCloud entitlement (unsigned dev

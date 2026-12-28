@@ -133,13 +133,15 @@ private struct ConnectionRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(spacing: Theme.Space.m) {
+            BankBadge(institution: connection.institutionName ?? connection.institutionId ?? "")
             VStack(alignment: .leading, spacing: 2) {
                 Text(connection.institutionName ?? connection.institutionId ?? "—")
                     .lineLimit(1)
                 Text(subtitle)
                     .font(.caption).foregroundStyle(.secondary)
             }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 4) {
                 StatusBadge(status: connection.status)
