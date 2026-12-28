@@ -70,6 +70,16 @@ extension CoreLogic {
             public var postProcess: PostProcess?
         }
 
+        // One sync's clean-ups, shared by its banks. A clean-up reads the whole ledger, so a bank
+        // that brought nothing skips its own once another has covered the same days cleanly.
+        @MainActor
+        final class CleanUps {
+            private var coveredDays = 0
+
+            func isNeeded(days: Int, broughtRows: Bool) -> Bool { broughtRows || days > coveredDays }
+            func done(days: Int) { coveredDays = max(coveredDays, days) }
+        }
+
         // MARK: - pure helpers
 
         static func isValidUid(_ uid: String?) -> Bool {
@@ -123,6 +133,14 @@ extension CoreLogic {
         public static func sync(
             connection: Connection, api: any EBSyncAPI,
             in ctx: ModelContext, now: Date = .now
+        ) async throws -> SyncResult {
+            try await sync(connection: connection, api: api, in: ctx, now: now, cleanUps: CleanUps())
+        }
+
+        @MainActor
+        private static func sync(
+            connection: Connection, api: any EBSyncAPI,
+            in ctx: ModelContext, now: Date, cleanUps: CleanUps
         ) async throws -> SyncResult {
             var result = SyncResult(connectionId: connection.id)
             guard connection.status != .closed else { return result }
@@ -183,43 +201,11 @@ extension CoreLogic {
 
                 let fetchFailed = !result.errors.isEmpty
 
-                // Data-driven, not insertedIds-driven: a run suspended after saving rows but
-                // before post-processing would otherwise leave them unmirrored forever.
-                var post = PostProcess()
-                do {
-                    let fx = try FX.backfillTransactionEurAmounts(in: ctx)
-                    post.fxBackfilled = fx.updated
-                    post.fxSkipped = fx.skipped
-                } catch { result.errors.append("fx: \(describe(error))") }
-                do {
-                    let cutoff = now.addingTimeInterval(-Double(postDays) * 86_400)
-                    let uncategorized = try ctx.fetch(FetchDescriptor<Transaction>(
-                        predicate: #Predicate { $0.category == nil && $0.bookedAt >= cutoff }
-                    )).filter { $0.categorySource == .bank }.map(\.id)
-                    if !uncategorized.isEmpty {
-                        post.categorized = try Categorize
-                            .applyRulesToTransactions(in: ctx, txIds: uncategorized).updated
-                    }
-                } catch { result.errors.append("categorize: \(describe(error))") }
-                do {
-                    post.routedMirrors = try TransferRoutes
-                        .apply(in: ctx, sinceDays: postDays).mirroredCreated
-                } catch { result.errors.append("routes: \(describe(error))") }
-                do {
-                    post.transfersMatched = try Transfers
-                        .detect(in: ctx, sinceDays: postDays).matched
-                } catch { result.errors.append("transfers: \(describe(error))") }
-                do {
-                    _ = try Transfers.repairGroups(in: ctx)
-                } catch { result.errors.append("repair: \(describe(error))") }
-                do {
-                    let violations = try TransferInvariants.assertAll(in: ctx)
-                    if !violations.isEmpty {
-                        result.errors.append(
-                            "invariants: \(TransferInvariants.format(violations))")
-                    }
-                } catch { result.errors.append("invariants-check: \(describe(error))") }
-                result.postProcess = post
+                if cleanUps.isNeeded(days: postDays, broughtRows: result.transactionsInserted > 0 || fetchFailed) {
+                    let errorsBefore = result.errors.count
+                    result.postProcess = postProcess(days: postDays, now: now, in: ctx, errors: &result.errors)
+                    if result.errors.count == errorsBefore { cleanUps.done(days: postDays) }
+                }
 
                 if let valid = session.access?.validUntil,
                    let expiresAt = EBHelpers.parseDate(valid) {
@@ -254,11 +240,56 @@ extension CoreLogic {
             }
         }
 
+        // Data-driven, not insertedIds-driven: a run suspended after saving rows but
+        // before post-processing would otherwise leave them unmirrored forever.
+        @MainActor
+        private static func postProcess(
+            days: Int, now: Date, in ctx: ModelContext, errors: inout [String]
+        ) -> PostProcess {
+            var post = PostProcess()
+            do {
+                let fx = try FX.backfillTransactionEurAmounts(in: ctx)
+                post.fxBackfilled = fx.updated
+                post.fxSkipped = fx.skipped
+            } catch { errors.append("fx: \(describe(error))") }
+            do {
+                let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
+                let uncategorized = try ctx.fetch(FetchDescriptor<Transaction>(
+                    predicate: #Predicate { $0.category == nil && $0.bookedAt >= cutoff }
+                )).filter { $0.categorySource == .bank }.map(\.id)
+                if !uncategorized.isEmpty {
+                    post.categorized = try Categorize
+                        .applyRulesToTransactions(in: ctx, txIds: uncategorized).updated
+                }
+            } catch { errors.append("categorize: \(describe(error))") }
+            do {
+                post.routedMirrors = try TransferRoutes
+                    .apply(in: ctx, sinceDays: days).mirroredCreated
+            } catch { errors.append("routes: \(describe(error))") }
+            do {
+                post.transfersMatched = try Transfers
+                    .detect(in: ctx, sinceDays: days).matched
+            } catch { errors.append("transfers: \(describe(error))") }
+            do {
+                _ = try Transfers.repairGroups(in: ctx)
+            } catch { errors.append("repair: \(describe(error))") }
+            do {
+                let violations = try TransferInvariants.assertAll(in: ctx)
+                if !violations.isEmpty {
+                    errors.append(
+                        "invariants: \(TransferInvariants.format(violations))")
+                }
+            } catch { errors.append("invariants-check: \(describe(error))") }
+            return post
+        }
+
         // A bank can take a minute to answer, so the banks are waited on at once: only the network
         // waits overlap, every step on the context stays on the main actor. A bank's own
         // connections still run in turn, since one can take over another's account and revoke it,
-        // and a revoked connection must not then sync. Results come in the order the connections
-        // were made. `banksDone` hears the number of banks first, then each one as it finishes.
+        // and a revoked connection must not then sync. A personal and a business login never take
+        // over each other's accounts (D27), so those count as two banks. Results come in the order
+        // the connections were made. `banksDone` hears the number of banks first, then each one as
+        // it finishes.
         @MainActor
         public static func syncAll(
             api: any EBSyncAPI, in ctx: ModelContext, now: Date = .now,
@@ -269,8 +300,10 @@ extension CoreLogic {
             nonisolated(unsafe) let all = ((try? ctx.fetch(FetchDescriptor<Connection>(sortBy: [SortDescriptor(\.createdAt)]))) ?? [])
                 .filter { $0.connector == .enablebanking }
             let banks = Dictionary(grouping: all.indices) {
-                all[$0].institutionId ?? all[$0].institutionName ?? all[$0].id.uuidString
+                [all[$0].institutionId ?? all[$0].institutionName ?? all[$0].id.uuidString,
+                 EBConnect.storedPsuType(of: all[$0]).rawValue]
             }.values
+            let cleanUps = CleanUps()
             banksDone?(0, banks.count)
             return await withTaskGroup(of: [(Int, SyncResult)].self) { group in
                 for indices in banks {
@@ -280,7 +313,8 @@ extension CoreLogic {
                             let connection = all[i]
                             if [.revoked, .expired, .closed].contains(connection.status) { continue }
                             do {
-                                out.append((i, try await sync(connection: connection, api: api, in: ctx, now: now)))
+                                out.append((i, try await sync(
+                                    connection: connection, api: api, in: ctx, now: now, cleanUps: cleanUps)))
                             } catch {
                                 var failed = SyncResult(connectionId: connection.id)
                                 failed.errors.append(describe(error))
@@ -547,6 +581,7 @@ extension CoreLogic {
         private static func describe(_ error: Error) -> String {
             if isCutOff(error) { return CutOff.reason?.why.map { "cut off: \($0)" } ?? cutOff }
             if let eb = error as? EnableBankingError { return "\(eb.status) \(eb.body)" }
+            if let url = error as? URLError { return "\(url.localizedDescription) (\(url.code.rawValue))" }
             return String(describing: error)
         }
 

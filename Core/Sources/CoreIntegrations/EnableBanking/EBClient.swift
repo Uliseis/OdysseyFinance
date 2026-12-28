@@ -111,7 +111,15 @@ public struct EBClient: Sendable {
     }
 
     public func getSession(_ sessionId: String) async throws -> SessionResponse {
-        try await send(try makeRequest(path: "/sessions/\(sessionId)"), as: SessionResponse.self)
+        try await send(try sessionRequest(sessionId), as: SessionResponse.self)
+    }
+
+    // Enable Banking answers this one itself, without waiting on the bank, and every sync starts
+    // with it: no answer in 20 seconds means there is no reaching them.
+    func sessionRequest(_ sessionId: String) throws -> URLRequest {
+        var request = try makeRequest(path: "/sessions/\(sessionId)")
+        request.timeoutInterval = 20
+        return request
     }
 
     public func closeSession(_ sessionId: String) async throws {

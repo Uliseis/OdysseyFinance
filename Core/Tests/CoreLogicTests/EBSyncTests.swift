@@ -662,6 +662,42 @@ final class EBSyncTests: XCTestCase {
         XCTAssertEqual(first.status, .active)
     }
 
+    // They never take over each other's accounts, and in turn the business login waited out the
+    // personal one's delays: two minutes without an answer became four.
+    func testAPersonalAndABusinessLoginToOneBankAreWaitedOnAtOnce() async throws {
+        let ctx = try S.makeContext()
+        let (connections, api) = try pacedBanks(ctx, delays: [.milliseconds(400), .milliseconds(400)])
+        connections.forEach { $0.institutionId = "Bank" }
+        markBusiness(connections[1])
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let results = await Sync.syncAll(api: api, in: ctx)
+
+        XCTAssertLessThan(clock.now - start, .milliseconds(700))
+        XCTAssertEqual(results.map(\.errors), [[], []])
+    }
+
+    func testABankThatBroughtNothingSkipsTheCleanUpAnotherAlreadyDid() async throws {
+        let ctx = try S.makeContext()
+        var (connections, api) = try pacedBanks(ctx, delays: [.zero, .milliseconds(100), .milliseconds(200), .milliseconds(300)])
+        let accounts = try ctx.fetch(FetchDescriptor<Account>())
+        for i in [0, 1, 3] {
+            let uid = try XCTUnwrap(accounts.first { $0.connection?.id == connections[i].id }?.externalId)
+            api.pages[uid] = txPage([])
+        }
+        // The last one was away for 60 days, further back than the first clean-up reached.
+        for (i, days) in [1.0, 1, 1, 60].enumerated() {
+            connections[i].lastSyncAt = .now.addingTimeInterval(-days * 86_400)
+        }
+
+        let results = await Sync.syncAll(api: api, in: ctx)
+
+        XCTAssertEqual(results.map(\.errors), [[], [], [], []])
+        XCTAssertEqual(results.map { $0.postProcess != nil }, [true, false, true, true],
+                       "the first always, then only new rows or a longer gap")
+    }
+
     // iOS ending the time a sync was given cancels it. The run it cut short says so, rather than
     // sitting as "running" until a later sync calls it abandoned.
     func testARunCutShortAtTheBankIsRecordedAsCutOff() async throws {
