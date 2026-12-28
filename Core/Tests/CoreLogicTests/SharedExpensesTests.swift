@@ -435,7 +435,7 @@ final class SharedExpensesTests: XCTestCase {
         }
     }
 
-    func testFindCandidateRefundedExpensesReportsExistingReimbursed() throws {
+    func testFindCandidateRefundedExpensesReportsWhatIsLeftToCover() throws {
         let (ctx, _, joint, roommate) = try happyPathContext()
         let t0 = Date(timeIntervalSince1970: 1_750_000_000)
         let primary = S.makeTx(ctx, account: joint, amount: 200, amountEur: 200, direction: .debit, bookedAt: t0)
@@ -459,7 +459,23 @@ final class SharedExpensesTests: XCTestCase {
         let primaryHit = results.first { $0.id == primary.id }
         XCTAssertNotNil(primaryHit, "Already-grouped primary should appear as a refundable expense")
         XCTAssertEqual(primaryHit?.sharedExpenseGroupId != nil, true)
-        XCTAssertEqual(primaryHit?.existingReimbursed, 50)
+        XCTAssertEqual(primaryHit?.leftToCover, 150)
+
+        // The second payment joins the same match, and only what it leaves can be covered next.
+        let groupId = try XCTUnwrap(primaryHit?.sharedExpenseGroupId)
+        try SE.addReimbursements(groupId: groupId, txIds: [starter.id], in: ctx)
+        let next = S.makeTx(
+            ctx, account: roommate, amount: 91, amountEur: 91, direction: .credit,
+            bookedAt: t0.addingTimeInterval(3 * 86_400)
+        )
+        let single = S.makeTx(ctx, account: joint, amount: 30, amountEur: -30, direction: .debit, bookedAt: t0)
+        try ctx.save()
+        let after = try SE.findCandidateRefundedExpenses(creditTxId: next.id, query: "", in: ctx)
+        XCTAssertEqual(after.first { $0.id == primary.id }?.leftToCover, 90)
+        XCTAssertEqual(after.first { $0.id == single.id }?.leftToCover, 30)
+        XCTAssertThrowsError(try SE.addReimbursements(groupId: groupId, txIds: [next.id], in: ctx)) {
+            XCTAssertEqual($0 as? SE.Error, .overcoverage(reimbursed: 201, primary: 200))
+        }
     }
 
     func testCandidatesLeftOutByTheLimitAreTheFurthestAway() throws {

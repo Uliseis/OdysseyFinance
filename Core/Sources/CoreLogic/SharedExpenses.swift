@@ -96,7 +96,8 @@ extension CoreLogic {
             public let description: String?
             public let accountId: UUID?
             public let sharedExpenseGroupId: UUID?
-            public let existingReimbursed: Decimal
+            // What incoming money can still offset: the whole match's, when it's in one.
+            public let leftToCover: Decimal
         }
 
         // MARK: - Create / modify
@@ -446,13 +447,8 @@ extension CoreLogic {
             }
             let rows = nearest(limit, to: credit.bookedAt, in: filtered)
 
-            // Per-group existing-reimbursed totals
             let groupedIds = rows.compactMap { $0.sharedExpenseGroup?.id }
-            var reimbursedByGroup: [UUID: Decimal] = [:]
-            if !groupedIds.isEmpty {
-                let summaries = try netForGroups(groupedIds, in: ctx)
-                for (id, s) in summaries { reimbursedByGroup[id] = s.reimbursed }
-            }
+            let groups = try netForGroups(groupedIds, in: ctx)
 
             return rows.map { tx in
                 let gid = tx.sharedExpenseGroup?.id
@@ -464,7 +460,7 @@ extension CoreLogic {
                     description: tx.transactionDescription,
                     accountId: tx.account?.id,
                     sharedExpenseGroupId: gid,
-                    existingReimbursed: gid.flatMap { reimbursedByGroup[$0] } ?? 0
+                    leftToCover: gid.flatMap { groups[$0]?.net } ?? abs(tx.amountEur ?? 0)
                 )
             }
         }

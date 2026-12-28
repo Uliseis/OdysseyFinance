@@ -23,22 +23,29 @@ struct MatchIncomeView: View {
     private var selectedTotal: Decimal {
         candidates
             .filter { selected.contains($0.id) }
-            .reduce(Decimal(0)) { $0 + abs($1.amountEur ?? 0) }
+            .reduce(Decimal(0)) { $0 + $1.leftToCover }
+    }
+
+    // Set when the pick is an expense already in a match: the income joins that match.
+    private var existingGroupId: UUID? {
+        candidates.first { selected.contains($0.id) && $0.sharedExpenseGroupId != nil }?.sharedExpenseGroupId
     }
 
     private var covers: Bool { selectedTotal >= incomeAmount }
     private var remaining: Decimal { max(0, incomeAmount - selectedTotal) }
 
     private var isValid: Bool {
-        !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (existingGroupId != nil || !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             && !selected.isEmpty && covers
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Label") {
-                    TextField("e.g. Dinner refund", text: $label)
+                if existingGroupId == nil {
+                    Section("Label") {
+                        TextField("e.g. Dinner refund", text: $label)
+                    }
                 }
                 Section("Expenses this covers") {
                     if candidates.isEmpty {
@@ -52,15 +59,14 @@ struct MatchIncomeView: View {
                         .listRowBackground(Color.clear)
                     }
                     ForEach(candidates, id: \.id) { candidate in
-                        let taken = candidate.sharedExpenseGroupId != nil
-                        Button { toggle(candidate.id) } label: {
+                        let covered = candidate.leftToCover <= 0
+                        Button { toggle(candidate) } label: {
                             ExpenseCandidateRow(
                                 candidate: candidate,
-                                selected: selected.contains(candidate.id),
-                                alreadyMatched: taken)
+                                selected: selected.contains(candidate.id))
                         }
                         .tint(.primary)
-                        .disabled(taken)
+                        .disabled(covered)
                     }
                 }
             }
@@ -130,8 +136,15 @@ struct MatchIncomeView: View {
         incomeTx.transactionDescription ?? incomeTx.counterparty ?? ""
     }
 
-    private func toggle(_ id: UUID) {
-        if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
+    // Income joins one existing match or starts a new one, so a matched expense is picked alone.
+    private func toggle(_ candidate: CoreLogic.SharedExpenses.CandidateRefundedExpense) {
+        if selected.contains(candidate.id) {
+            selected.remove(candidate.id)
+        } else if candidate.sharedExpenseGroupId != nil || existingGroupId != nil {
+            selected = [candidate.id]
+        } else {
+            selected.insert(candidate.id)
+        }
     }
 
     // Keeps already-selected rows in the list even when the query no longer matches them,
@@ -146,9 +159,14 @@ struct MatchIncomeView: View {
 
     private func create() {
         do {
-            try CoreLogic.SharedExpenses.createGroupFromCredit(
-                .init(label: label, creditTxId: incomeTx.id, expenseTxIds: Array(selected)),
-                in: ctx)
+            if let existingGroupId {
+                try CoreLogic.SharedExpenses.addReimbursements(
+                    groupId: existingGroupId, txIds: [incomeTx.id], in: ctx)
+            } else {
+                try CoreLogic.SharedExpenses.createGroupFromCredit(
+                    .init(label: label, creditTxId: incomeTx.id, expenseTxIds: Array(selected)),
+                    in: ctx)
+            }
             dismiss()
         } catch {
             errorMessage = SharedExpenseMessages.describe(error)
@@ -160,7 +178,6 @@ struct MatchIncomeView: View {
 private struct ExpenseCandidateRow: View {
     let candidate: CoreLogic.SharedExpenses.CandidateRefundedExpense
     let selected: Bool
-    let alreadyMatched: Bool
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -172,8 +189,10 @@ private struct ExpenseCandidateRow: View {
                 HStack(spacing: 6) {
                     Text(candidate.bookedAt.formatted(
                         .dateTime.day().month(.abbreviated).year(.twoDigits)))
-                    if alreadyMatched {
-                        Text("· already matched")
+                    if candidate.sharedExpenseGroupId != nil {
+                        Text(candidate.leftToCover > 0
+                             ? "· matched, \(Money.format(candidate.leftToCover, currency: "EUR")) left"
+                             : "· fully matched")
                     }
                 }
                 .font(.caption)
@@ -184,7 +203,7 @@ private struct ExpenseCandidateRow: View {
                 MoneyText(amount: eur)
             }
         }
-        .opacity(alreadyMatched ? 0.45 : 1)
+        .opacity(candidate.leftToCover > 0 ? 1 : 0.45)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
