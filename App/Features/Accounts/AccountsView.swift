@@ -24,6 +24,7 @@ struct AccountsView: View {
     @State private var anchoringAccount: Account?
     @State private var interestAccount: Account?
     @State private var path = NavigationPath()
+    @State private var unfolded: Set<String> = []
 
     // Cached current-space layout: non-archived accounts grouped by AccountGroup
     // (sortOrder), nil ⇒ Other. Built in rebuild() so grouping runs only on input or
@@ -32,6 +33,16 @@ struct AccountsView: View {
         let id: String
         let title: String
         let accounts: [Account]
+        // Two or more at zero fold into one row; folding a single one would save nothing.
+        let empty: [Account]
+
+        init(id: String, title: String, accounts: [Account], balances: [UUID: Decimal]) {
+            self.id = id
+            self.title = title
+            let empty = accounts.filter { balances[$0.id] == 0 }
+            self.empty = empty.count > 1 ? empty : []
+            self.accounts = empty.count > 1 ? accounts.filter { balances[$0.id] != 0 } : accounts
+        }
     }
 
     var body: some View {
@@ -48,6 +59,14 @@ struct AccountsView: View {
                     Section(section.title) {
                         ForEach(section.accounts) { account in
                             row(for: account)
+                        }
+                        if !section.empty.isEmpty {
+                            foldRow(section)
+                            if unfolded.contains(section.id) {
+                                ForEach(section.empty) { account in
+                                    row(for: account)
+                                }
+                            }
                         }
                     }
                 }
@@ -107,6 +126,27 @@ struct AccountsView: View {
         .reloadOnModelChange { reload() }
     }
 
+    private func foldRow(_ section: GroupSection) -> some View {
+        let open = unfolded.contains(section.id)
+        return Button {
+            withAnimation(.snappy) { unfolded.formSymmetricDifference([section.id]) }
+        } label: {
+            HStack {
+                Text("\(section.empty.count) accounts at \(Money.format(0, currency: "EUR"))")
+                    .font(.subheadline)
+                Spacer(minLength: Theme.Space.s)
+                Image(systemName: "chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .rotationEffect(.degrees(open ? 180 : 0))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.secondary)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+    }
+
     @ViewBuilder
     private func row(for account: Account) -> some View {
         NavigationLink(value: account) {
@@ -147,12 +187,12 @@ struct AccountsView: View {
         for group in groups {
             let rows = visible.filter { $0.group?.id == group.id }
             if !rows.isEmpty {
-                built.append(GroupSection(id: group.id.uuidString, title: group.name, accounts: rows))
+                built.append(GroupSection(id: group.id.uuidString, title: group.name, accounts: rows, balances: eurBalances))
             }
         }
         let ungrouped = visible.filter { $0.group == nil }
         if !ungrouped.isEmpty {
-            built.append(GroupSection(id: "ungrouped", title: "Other", accounts: ungrouped))
+            built.append(GroupSection(id: "ungrouped", title: "Other", accounts: ungrouped, balances: eurBalances))
         }
         sections = built
     }
@@ -192,11 +232,9 @@ private struct AccountRow: View {
     let account: Account
     let eur: Decimal?
 
-    private var tint: Color { Color(hex: account.group?.color) ?? .brand }
-
     var body: some View {
         HStack(spacing: Theme.Space.m) {
-            AccountTypeChip(type: account.type, tint: tint)
+            BankBadge(account: account)
             AdaptiveStack(spacing: Theme.Space.xs) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(account.displayName)
@@ -220,15 +258,6 @@ private struct AccountRow: View {
         }
         .opacity(account.excluded ? 0.55 : 1)
         .accessibilityElement(children: .combine)
-    }
-}
-
-private struct AccountTypeChip: View {
-    let type: AccountType
-    let tint: Color
-
-    var body: some View {
-        IconBadge(systemName: type.icon, tint: tint, size: 36)
     }
 }
 

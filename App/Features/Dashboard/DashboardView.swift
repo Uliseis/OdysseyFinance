@@ -28,18 +28,10 @@ struct DashboardView: View {
                     List {
                         Section {
                             NetWorthHeroCard(model: model)
-                                .listRowInsets(EdgeInsets(top: Theme.Space.s, leading: Theme.Space.m,
-                                                          bottom: Theme.Space.s, trailing: Theme.Space.m))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                        }
-                        if let current = model.currentMonth {
-                            Section {
+                                .instrumentPanelRow()
+                            if let current = model.currentMonth {
                                 ThisMonthCard(current: current, previous: model.previousMonth)
-                                    .listRowInsets(EdgeInsets(top: Theme.Space.s, leading: Theme.Space.m,
-                                                              bottom: Theme.Space.s, trailing: Theme.Space.m))
-                                    .listRowBackground(Color.clear)
-                                    .listRowSeparator(.hidden)
+                                    .instrumentPanelRow()
                             }
                         }
                         if !model.groups.isEmpty { GroupBreakdownSection(groups: model.groups, cashTotal: model.cashTotal) }
@@ -74,7 +66,7 @@ struct DashboardView: View {
 }
 
 // The signature screen element: a dark teal "instrument panel" carrying the
-// net-worth readout, a teal compass mark, and an honest net-flow sparkline.
+// net-worth readout, a teal compass mark, and net worth over the past year.
 private struct NetWorthHeroCard: View {
     let model: DashboardModel
 
@@ -83,10 +75,16 @@ private struct NetWorthHeroCard: View {
         parts.append("cash \(Money.format(model.cashTotal, currency: "EUR"))")
         if model.investmentValue > 0 { parts.append("investments \(Money.format(model.investmentValue, currency: "EUR"))") }
         if model.liabilities != 0 { parts.append("liabilities \(Money.format(model.liabilities, currency: "EUR"))") }
+        if let change { parts.append("\(change.eur >= 0 ? "up" : "down") \(Money.format(abs(change.eur), currency: "EUR")) since \(change.since)") }
         return parts.joined(separator: ", ")
     }
 
-    var body: some View {
+    private var change: (eur: Decimal, since: String)? {
+        guard model.history.count > 2, let first = model.history.first else { return nil }
+        return (model.totalNetWorth - first.eur, first.date.formatted(.dateTime.day().month(.abbreviated).year()))
+    }
+
+    private var figures: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -111,25 +109,22 @@ private struct NetWorthHeroCard: View {
                 if model.liabilities != 0 { HeroStat(label: "Liabilities", value: model.liabilities) }
             }
 
-            if model.cashFlow.count >= 2 {
+            if let change {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    Text("NET FLOW · \(model.cashFlow.count) MO")
-                        .font(.caption2.weight(.medium))
-                        .tracking(1)
-                        .foregroundStyle(.white.opacity(0.4))
-                    NetFlowSparkline(months: model.cashFlow)
-                        .frame(height: 36)
+                    AdaptiveStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                        PanelLabel(text: "Since \(change.since)")
+                        Spacer(minLength: Theme.Space.s)
+                        SignedMoney(amount: change.eur, font: .footnote.weight(.semibold))
+                    }
+                    NetWorthLine(points: model.history)
+                        .frame(height: 56)
                 }
             }
         }
-        .padding(Theme.Space.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.heroFill)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.hero, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.hero, style: .continuous)
-                .strokeBorder(.white.opacity(0.07), lineWidth: 1)
-        )
+    }
+
+    var body: some View {
+        InstrumentPanel { figures }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(a11y)
     }
@@ -155,30 +150,26 @@ private struct HeroStat: View {
     }
 }
 
-// Honest net cash-flow (income − expense) sparkline over the months we have.
-// Decorative on the hero; the same data is labelled in the Cash flow section.
-private struct NetFlowSparkline: View {
-    let months: [DashboardModel.MonthBar]
-
-    private struct Point: Identifiable {
-        let id: Date
-        let value: Double
-    }
-    private var points: [Point] {
-        months.map { Point(id: $0.id, value: ($0.income - $0.expense).doubleValue) }
-    }
+// The scale follows the line, not zero, so an ordinary month still shows; the figures around
+// it carry the size.
+private struct NetWorthLine: View {
+    let points: [CoreLogic.Dashboard.NetWorthPoint]
 
     var body: some View {
-        Chart(points) { p in
-            AreaMark(x: .value("Month", p.id), y: .value("Net", p.value))
+        let values = points.map(\.eur.doubleValue)
+        let low = values.min() ?? 0, high = values.max() ?? 0
+        let margin = max((high - low) * 0.08, 1)
+        Chart(points, id: \.date) { p in
+            AreaMark(x: .value("Date", p.date), yStart: .value("Base", low - margin), yEnd: .value("EUR", p.eur.doubleValue))
                 .foregroundStyle(LinearGradient(colors: [Theme.heroAccent.opacity(0.30), .clear],
                                                 startPoint: .top, endPoint: .bottom))
-                .interpolationMethod(.catmullRom)
-            LineMark(x: .value("Month", p.id), y: .value("Net", p.value))
+                .interpolationMethod(.monotone)
+            LineMark(x: .value("Date", p.date), y: .value("EUR", p.eur.doubleValue))
                 .foregroundStyle(Theme.heroAccent)
-                .interpolationMethod(.catmullRom)
+                .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
         }
+        .chartYScale(domain: (low - margin)...(high + margin))
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
         .chartLegend(.hidden)
@@ -297,9 +288,9 @@ private struct ThisMonthCard: View {
         .padding(Theme.Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.hero, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.Radius.hero, style: .continuous)
                 .strokeBorder(.separator.opacity(0.6), lineWidth: 0.5)
         )
         .accessibilityElement(children: .combine)

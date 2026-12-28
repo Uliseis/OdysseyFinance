@@ -45,6 +45,7 @@ struct DashboardModel {
     var investmentValue: Decimal
     var groups: [GroupBucket]
     var cashFlow: [MonthBar]
+    var history: [CoreLogic.Dashboard.NetWorthPoint]
     var topCategories: [CategorySlice]
     var budgets: [BudgetBar]
     var hasAccounts: Bool
@@ -56,7 +57,7 @@ struct DashboardModel {
 
     static let empty = DashboardModel(
         cashTotal: 0, liabilities: 0, investmentValue: 0,
-        groups: [], cashFlow: [], topCategories: [], budgets: [], hasAccounts: false
+        groups: [], cashFlow: [], history: [], topCategories: [], budgets: [], hasAccounts: false
     )
 
     @MainActor
@@ -66,7 +67,7 @@ struct DashboardModel {
         guard let currentId = scope.currentId, let defaultId = scope.defaultId,
               case let cycle = CoreLogic.Spaces.cycle(for: scope.current, usual: cycle),
               let summary = try? CoreLogic.Dashboard.summary(
-                spaceId: currentId, defaultSpaceId: defaultId, months: 6, now: now, cycle: cycle, in: ctx)
+                spaceId: currentId, defaultSpaceId: defaultId, months: 6, historyWeeks: 52, now: now, cycle: cycle, in: ctx)
         else { return empty }
 
         let groups = summary.groups.map { g in
@@ -110,7 +111,7 @@ struct DashboardModel {
 
         return DashboardModel(
             cashTotal: summary.cashTotal, liabilities: summary.liabilities, investmentValue: summary.investmentValue,
-            groups: groups, cashFlow: cashFlow, topCategories: topCategories,
+            groups: groups, cashFlow: cashFlow, history: summary.history, topCategories: topCategories,
             budgets: budgets, hasAccounts: true
         )
     }

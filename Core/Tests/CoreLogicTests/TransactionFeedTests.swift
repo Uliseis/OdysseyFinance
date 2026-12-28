@@ -102,6 +102,21 @@ final class TransactionFeedTests: XCTestCase {
         XCTAssertEqual(F.monthStart(day(2026, 3, 31, 23), calendar: utc), day(2026, 3, 1, 0))
     }
 
+    func testADaysNetCoversThatDayOnly() throws {
+        let ctx = try TransferTestSupport.makeContext()
+        let account = TransferTestSupport.makeAccount(ctx, name: "A")
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Europe/Madrid")!
+        let day = cal.date(from: DateComponents(year: 2026, month: 3, day: 29))!  // 23 hours long
+        for (offset, amount) in [(-1.0, 1), (0, 10), (22.9 * 3600, 100), (23 * 3600, 1000)] as [(Double, Decimal)] {
+            _ = TransferTestSupport.makeTx(ctx, account: account, amount: amount, amountEur: amount, direction: .credit,
+                                           bookedAt: day.addingTimeInterval(offset))
+        }
+        try ctx.save()
+        XCTAssertEqual(try CoreLogic.TransactionFeed.dayNetEur(
+            .init(accountIds: [account.id]), day: day, calendar: cal, in: ctx), 110)
+    }
+
     func testEmptyAccountSetMatchesNothing() throws {
         let f = try fixture()
         _ = S.makeTx(f.ctx, account: f.a, amount: -1, direction: .debit)

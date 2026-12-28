@@ -80,6 +80,10 @@ A card statement import (Revolut or Amex CSV, on a manual account) never re-adds
 
 Archiving an account unpairs every transfer it takes part in and deletes the route mirrors on either side, so the other legs count as income or spending again; `Accounts.archiveImpact` reads the same repair rules without applying them, and the account form and Claude's `archiveAccount` preview use it to say how many transfers, with which accounts, before anything changes.
 
+## Net worth over time
+
+Balances aren't stored day by day. The Dashboard's line takes today's net worth and walks it back a week at a time for a year: each cash and card balance less what was booked since, and each investment at its latest reading by then, or, before its first, that reading less what was paid in since. Moving money between accounts therefore never reads as a gain or a loss. The accounts counted are today's, so one that is archived or excluded now is left out of the past as well.
+
 ## Investments
 
 An investment account is modelled like a cash account: an **anchor plus everything booked since**.
