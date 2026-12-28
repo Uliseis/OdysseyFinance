@@ -6,8 +6,8 @@ struct SummaryCard: View {
     let vm: InvestmentsModel
     let period: CoreLogic.Investments.Period
 
-    private var gain: Decimal? { period == .all ? vm.totalPnl : vm.periodGain?.gainEur }
-    private var gainPct: Decimal? { period == .all ? vm.totalPnlPct : vm.periodGain?.gainPct }
+    private var gain: Decimal? { period == .all ? vm.totalPnl : vm.periodGains[period]?.gainEur }
+    private var gainPct: Decimal? { period == .all ? vm.totalPnlPct : vm.periodGains[period]?.gainPct }
 
     // History only reaches back to the first valuation, so a window that starts earlier is
     // measured from that reading and says so rather than pretending to cover the full span.
@@ -15,7 +15,7 @@ struct SummaryCard: View {
     // All is lifetime profit (so it includes gains made before the app's first reading), a
     // period is only the market move inside the window.
     private var gainCaption: String {
-        guard period != .all, let pg = vm.periodGain else {
+        guard period != .all, let pg = vm.periodGains[period] else {
             guard let first = vm.firstReadingAt else { return "All-time profit on what you paid in" }
             let since = Self.unbroken(first)
             return "All-time profit on what you paid in, including gains before \(since)"

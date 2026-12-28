@@ -13,9 +13,10 @@ struct InvestmentsModel {
     var lastUpdated: Date?
     var rows: [Row]
     var series: [CoreLogic.Investments.PortfolioSeriesPoint]
-    var periodGain: PeriodGain?
+    // Every window but "All", so switching between them reads nothing.
+    var periodGains: [CoreLogic.Investments.Period: PeriodGain]
     // Money-weighted, for the accounts counted in totalPnl (all of them when none has a cost
-    // basis, since it doesn't need one); only worked out for "All".
+    // basis, since it doesn't need one).
     var annualReturn: CoreLogic.Investments.AnnualReturn?
     // Where the recorded history begins; lifetime profit includes whatever was made before it.
     var firstReadingAt: Date?
@@ -39,8 +40,7 @@ struct InvestmentsModel {
         let isLive: Bool
         let isStale: Bool
         let hasCostBasis: Bool
-        let periodGainEur: Decimal?
-        let periodGainPct: Decimal?
+        let periodGains: [CoreLogic.Investments.Period: CoreLogic.Investments.PeriodReturn]
         let annualReturnRate: Decimal?
         // For an account valued from fund prices: the span of its held funds' newest prices.
         let priceDays: ClosedRange<Date>?
@@ -48,33 +48,30 @@ struct InvestmentsModel {
 
     static let empty = InvestmentsModel(
         totalValue: 0, totalCost: nil, totalPnl: nil, totalPnlPct: nil,
-        totalCash: 0, totalPositions: 0, lastUpdated: nil, rows: [], series: [], periodGain: nil,
+        totalCash: 0, totalPositions: 0, lastUpdated: nil, rows: [], series: [], periodGains: [:],
         annualReturn: nil, firstReadingAt: nil, metrics: [:]
     )
 
     @MainActor
     static func load(
-        spaceId: UUID, defaultId: UUID, period: CoreLogic.Investments.Period, in ctx: ModelContext
+        spaceId: UUID, defaultId: UUID, in ctx: ModelContext
     ) -> InvestmentsModel {
         guard let invRows = try? CoreLogic.Investments.listAccountsInSpace(
             spaceId: spaceId, defaultSpaceId: defaultId, in: ctx
         ), !invRows.isEmpty else { return empty }
-        return load(invRows, period: period, in: ctx)
+        return load(invRows, in: ctx)
     }
 
     // Only this account's valuations and transfers, so every figure is its own.
     @MainActor
-    static func load(
-        account: Account, period: CoreLogic.Investments.Period, in ctx: ModelContext
-    ) -> InvestmentsModel {
+    static func load(account: Account, in ctx: ModelContext) -> InvestmentsModel {
         guard let group = account.group else { return empty }
-        return load([.init(account: account, group: group)], period: period, in: ctx)
+        return load([.init(account: account, group: group)], in: ctx)
     }
 
     @MainActor
     private static func load(
-        _ invRows: [CoreLogic.Investments.InvestmentAccountRow],
-        period: CoreLogic.Investments.Period, in ctx: ModelContext
+        _ invRows: [CoreLogic.Investments.InvestmentAccountRow], in ctx: ModelContext
     ) -> InvestmentsModel {
         let accounts = invRows.map(\.account)
         let ids = accounts.map(\.id)
@@ -89,9 +86,11 @@ struct InvestmentsModel {
         )
         // "All" stays lifetime profit against cost basis; the other periods are the market
         // change inside the window, which is what makes them differ from each other.
-        let returns = CoreLogic.Investments.periodStartDate(period).map {
-            CoreLogic.Investments.computePeriodReturns(
-                bases: bases, valuations: valuations, legs: legs, metrics: metrics, periodStart: $0)
+        var returns: [CoreLogic.Investments.Period: [UUID: CoreLogic.Investments.PeriodReturn]] = [:]
+        for period in CoreLogic.Investments.Period.allCases {
+            guard let start = CoreLogic.Investments.periodStartDate(period) else { continue }
+            returns[period] = CoreLogic.Investments.computePeriodReturns(
+                bases: bases, valuations: valuations, legs: legs, metrics: metrics, periodStart: start)
         }
 
         var totalValue: Decimal = 0
@@ -111,8 +110,7 @@ struct InvestmentsModel {
         var costedIds: Set<UUID> = []
         let now = Date.now
         func annualReturn(_ ids: Set<UUID>) -> CoreLogic.Investments.AnnualReturn? {
-            guard period == .all else { return nil }
-            return CoreLogic.Investments.annualReturn(
+            CoreLogic.Investments.annualReturn(
                 bases: bases.filter { ids.contains($0.accountId) },
                 valuations: valuations, legs: legs, metrics: metrics, now: now)
         }
@@ -138,8 +136,7 @@ struct InvestmentsModel {
                 contributionsSinceValueEur: m?.contributionsSinceValueEur ?? 0,
                 isLive: m?.isLive ?? false, isStale: m?.isStale ?? false,
                 hasCostBasis: m?.costBasisEur != nil,
-                periodGainEur: returns?[r.account.id]?.gainEur,
-                periodGainPct: returns?[r.account.id]?.gainPct,
+                periodGains: returns.compactMapValues { $0[r.account.id] },
                 annualReturnRate: annualReturn([r.account.id])?.ratePerYear,
                 priceDays: fundTrades.flatMap { fundPrices?.priceDays(heldBy: $0) }
             ))
@@ -151,7 +148,7 @@ struct InvestmentsModel {
         let totalPnlPct: Decimal? =
             (totalPnl != nil && abs(totalCost) > epsilon) ? totalPnl! / totalCost : nil
 
-        let periodGain: PeriodGain? = returns.flatMap { byId in
+        let periodGains = returns.compactMapValues { byId -> PeriodGain? in
             let all = Array(byId.values)
             guard let from = all.map(\.from).min() else { return nil }
             let gain = all.reduce(Decimal(0)) { $0 + $1.gainEur }
@@ -173,7 +170,7 @@ struct InvestmentsModel {
             lastUpdated: lastUpdated,
             rows: rows,
             series: series,
-            periodGain: periodGain,
+            periodGains: periodGains,
             annualReturn: annualReturn(costedIds.isEmpty ? Set(ids) : costedIds),
             firstReadingAt: valuations.map(\.asOf).min(),
             metrics: metrics

@@ -20,7 +20,7 @@ struct InvestmentsView: View {
         guard let current = scope.currentId, let def = scope.defaultId else {
             vm = .empty; return
         }
-        vm = InvestmentsModel.load(spaceId: current, defaultId: def, period: period, in: ctx)
+        vm = InvestmentsModel.load(spaceId: current, defaultId: def, in: ctx)
     }
 
     var body: some View {
@@ -144,7 +144,6 @@ struct InvestmentsView: View {
             #endif
         }
         .onChange(of: currentSpaceId) { reload() }
-        .onChange(of: period) { reload() }
         .reloadOnModelChange { reload() }
     }
 
@@ -157,8 +156,8 @@ private struct AccountMetricRow: View {
     let row: InvestmentsModel.Row
     let period: CoreLogic.Investments.Period
 
-    private var gain: Decimal? { period == .all ? row.pnlEur : row.periodGainEur }
-    private var gainPct: Decimal? { period == .all ? row.pnlPct : row.periodGainPct }
+    private var gain: Decimal? { period == .all ? row.pnlEur : row.periodGains[period]?.gainEur }
+    private var gainPct: Decimal? { period == .all ? row.pnlPct : row.periodGains[period]?.gainPct }
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {

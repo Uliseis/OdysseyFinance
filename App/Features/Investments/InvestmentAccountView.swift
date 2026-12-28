@@ -108,7 +108,6 @@ struct InvestmentAccountView: View {
             }
         }
         .sheet(isPresented: $valuing) { RecordValuationView(account: account) }
-        .onChange(of: period) { reload() }
         .reloadOnModelChange { reload() }
     }
 
@@ -117,7 +116,7 @@ struct InvestmentAccountView: View {
 
     private func reload() {
         guard accountIsLive else { vm = nil; funds = nil; stocks = nil; hasStatements = false; return }
-        let vm = InvestmentsModel.load(account: account, period: period, in: ctx)
+        let vm = InvestmentsModel.load(account: account, in: ctx)
         self.vm = vm
         funds = FundHoldings.load(for: account, in: ctx)
         guard account.liveValueSource == CoreLogic.InvestmentRefresh.trading212Source else {

@@ -875,6 +875,74 @@ final class InvestmentsTests: XCTestCase {
         XCTAssertEqual(series, [])
     }
 
+    // The series is swept in one pass; this is the plain reading of the rules, day by day.
+    private func seriesDayByDay(
+        bases: [I.AccountBasis], valuations: [PortfolioValuation], legs: [I.ContributionLeg]
+    ) -> [I.PortfolioSeriesPoint] {
+        let first = valuations.map(\.asOf).min()!
+        let days = Set(valuations.map { FX.startOfUTCDay($0.asOf) }
+            + legs.filter { $0.bookedAt > first }.map { FX.startOfUTCDay($0.bookedAt) })
+        return days.sorted().map { d in
+            let end = d.addingTimeInterval(86_400)
+            var market: Decimal = 0, cash: Decimal = 0, cost: Decimal = 0
+            for b in bases {
+                guard let v = valuations.filter({ $0.account?.id == b.accountId && $0.asOf < end })
+                    .max(by: { $0.asOf < $1.asOf }) else { continue }
+                let paid = legs.filter { $0.accountId == b.accountId && !$0.isPayout && $0.bookedAt < end }
+                let live = b.isLiveValued && FX.startOfUTCDay(v.asOf) == d
+                market += v.marketValueEur
+                    + (live ? 0 : paid.filter { $0.bookedAt > v.asOf }.reduce(0) { $0 + $1.netEur })
+                cash += v.cashValueEur ?? 0
+                if let opening = b.costBasisOpeningEur {
+                    cost += opening + paid.filter { $0.bookedAt > b.costBasisOpeningAt ?? .distantPast }
+                        .reduce(0) { $0 + $1.netEur }
+                }
+            }
+            return .init(date: d, marketValueEur: market, costBasisEur: cost, cashEur: cash,
+                         positionsEur: max(0, market - cash))
+        }
+    }
+
+    func testComputePortfolioSeriesMatchesTheRulesReadDayByDay() throws {
+        struct Seeded: RandomNumberGenerator {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return state ^ (state >> 33)
+            }
+        }
+        for seed in 1...20 as ClosedRange<UInt64> {
+            var rng = Seeded(state: seed)
+            let ctx = try S.makeContext()
+            let group = makeGroup(ctx, name: "Invest", kind: .investment)
+            let space = S.makeSpace(ctx)
+            // Six-hour steps, so instants tie and fall on midnight.
+            func instant() -> Date { day(2026, 1, 1).addingTimeInterval(Double(Int.random(in: 0..<240, using: &rng)) * 21_600) }
+            var bases: [I.AccountBasis] = [], legs: [I.ContributionLeg] = [], valuations: [PortfolioValuation] = []
+            for n in 0..<4 {
+                let acc = Account(group: group, space: space, externalId: "a\(n)", type: .broker,
+                                  institution: "T", name: "T\(n)", currency: "EUR")
+                ctx.insert(acc)
+                bases.append(.init(accountId: acc.id, costBasisOpeningEur: n == 0 ? nil : 100,
+                                   costBasisOpeningAt: n > 1 ? instant() : nil, isLiveValued: n % 2 == 1))
+                // The last account is funded but never valued.
+                for at in Set((0..<(n == 3 ? 0 : 12)).map { _ in instant() }) {
+                    valuations.append(makeValuation(
+                        ctx, account: acc, asOf: at, marketValueEur: Decimal(Int.random(in: 0...900, using: &rng)),
+                        cashValueEur: Bool.random(using: &rng) ? 50 : nil))
+                }
+                for _ in 0..<15 {
+                    legs.append(.init(accountId: acc.id, bookedAt: instant(),
+                                      netEur: Decimal(Int.random(in: -90...90, using: &rng)),
+                                      isDistribution: Bool.random(using: &rng)))
+                }
+            }
+            XCTAssertEqual(
+                I.computePortfolioSeries(bases: bases, valuations: valuations, legs: legs),
+                seriesDayByDay(bases: bases, valuations: valuations, legs: legs), "seed \(seed)")
+        }
+    }
+
     func testComputePortfolioSeriesCarriesForwardLatestValuation() throws {
         let ctx = try S.makeContext()
         let space = S.makeSpace(ctx)
