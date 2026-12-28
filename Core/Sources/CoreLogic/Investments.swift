@@ -162,13 +162,14 @@ extension CoreLogic {
             // isTransfer stays, so interest/dividends booked on the account read as return,
             // not as new money paid in.
             let candidates = try ctx.fetch(FetchDescriptor<Transaction>(
-                predicate: #Predicate {
-                    $0.isTransfer == true && $0.amountEur != nil
+                predicate: #Predicate { tx in
+                    tx.isTransfer && tx.amountEur != nil
+                        && (tx.account.flatMap { idSet.contains($0.id) } ?? false)
                 },
                 sortBy: [SortDescriptor(\.bookedAt, order: .forward)]
             ))
             return candidates.compactMap { tx in
-                guard let accId = tx.account?.id, idSet.contains(accId) else { return nil }
+                guard let accId = tx.account?.id else { return nil }
                 guard let eur = tx.amountEur else { return nil }
                 return ContributionLeg(
                     accountId: accId, bookedAt: tx.bookedAt, netEur: eur,
@@ -366,78 +367,63 @@ extension CoreLogic {
         ) -> [PortfolioSeriesPoint] {
             if valuations.isEmpty { return [] }
 
-            var cal = Calendar(identifier: .iso8601)
-            cal.timeZone = TimeZone(identifier: "UTC")!
-
-            var byAccount: [UUID: [PortfolioValuation]] = [:]
+            // Read once: a stored property of a model is too slow to read on every day of the chart.
+            var readings: [UUID: [(asOf: Date, value: Decimal, cash: Decimal)]] = [:]
+            var days: Set<Date> = []
+            var firstSnapshot = Date.distantFuture
             for v in valuations {
+                let asOf = v.asOf
+                days.insert(FX.startOfUTCDay(asOf))
+                firstSnapshot = min(firstSnapshot, asOf)
                 guard let id = v.account?.id else { continue }
-                byAccount[id, default: []].append(v)
+                readings[id, default: []].append((asOf, v.marketValueEur, v.cashValueEur ?? 0))
             }
-
             // Deposit days are plotted too, so paying money in visibly steps the line rather
             // than staying flat until the next snapshot.
-            let firstSnapshot = valuations.map(\.asOf).min()!
-            var dateSet = Set(valuations.map { cal.startOfDay(for: $0.asOf) })
             for leg in legs where leg.bookedAt > firstSnapshot {
-                dateSet.insert(cal.startOfDay(for: leg.bookedAt))
+                days.insert(FX.startOfUTCDay(leg.bookedAt))
             }
-            let dates = dateSet.sorted()
+            let dates = days.sorted()
+            // Same payout rule as computeAccountMetrics, or the chart's cost line drifts away
+            // from the figure on the account row.
+            let paidLegs = Dictionary(grouping: legs.filter { !$0.isPayout }, by: \.accountId)
 
-            var out: [PortfolioSeriesPoint] = []
-            for d in dates {
-                let endOfDay = cal.date(byAdding: .day, value: 1, to: d)!
-                var marketValue: Decimal = 0
-                var cashTotal: Decimal = 0
-                var costBasisTotal: Decimal = 0
-                for basis in bases {
-                    let accId = basis.accountId
-                    guard let list = byAccount[accId], let first = list.first,
-                          first.asOf < endOfDay else { continue }
-                    var anchor: Decimal = 0
-                    var anchorAt = first.asOf
-                    var cash: Decimal = 0
-                    for v in list {
-                        if v.asOf < endOfDay {
-                            anchor = v.marketValueEur
-                            anchorAt = v.asOf
-                            cash = v.cashValueEur ?? 0
-                        } else { break }
+            var market = [Decimal](repeating: 0, count: dates.count)
+            var cost = market
+            var cash = market
+            // One sweep through the days per account, its readings and legs moving along with it.
+            for basis in bases {
+                guard let list = readings[basis.accountId]?.sorted(by: { $0.asOf < $1.asOf }) else { continue }
+                let paid = (paidLegs[basis.accountId] ?? []).sorted { $0.bookedAt < $1.bookedAt }
+                var nextReading = 0, nextLeg = 0, nextAnchorLeg = 0
+                var paidSoFar: Decimal = 0, paidByAnchor: Decimal = 0, contributed: Decimal = 0
+                for (i, day) in dates.enumerated() {
+                    let endOfDay = day.addingTimeInterval(86_400)
+                    while nextReading < list.count, list[nextReading].asOf < endOfDay { nextReading += 1 }
+                    guard nextReading > 0 else { continue }
+                    let anchor = list[nextReading - 1]
+                    while nextLeg < paid.count, paid[nextLeg].bookedAt < endOfDay {
+                        let leg = paid[nextLeg]
+                        paidSoFar += leg.netEur
+                        if basis.costBasisOpeningAt.map({ leg.bookedAt > $0 }) ?? true { contributed += leg.netEur }
+                        nextLeg += 1
                     }
-                    var sinceValue: Decimal = 0
-                    if !(basis.isLiveValued && cal.startOfDay(for: anchorAt) == d) {
-                        for leg in legs where leg.accountId == accId && !leg.isPayout
-                            && leg.bookedAt > anchorAt && leg.bookedAt < endOfDay {
-                            sinceValue += leg.netEur
-                        }
+                    while nextAnchorLeg < paid.count, paid[nextAnchorLeg].bookedAt <= anchor.asOf {
+                        paidByAnchor += paid[nextAnchorLeg].netEur
+                        nextAnchorLeg += 1
                     }
-                    marketValue += anchor + sinceValue
-                    cashTotal += cash
-
-                    if let opening = basis.costBasisOpeningEur {
-                        // Same payout rule as computeAccountMetrics, or the chart's cost
-                        // line drifts away from the figure on the account row.
-                        var contrib: Decimal = 0
-                        for leg in legs where leg.accountId == accId && !leg.isPayout
-                            && leg.bookedAt < endOfDay {
-                            if let since = basis.costBasisOpeningAt, leg.bookedAt <= since {
-                                continue
-                            }
-                            contrib += leg.netEur
-                        }
-                        costBasisTotal += opening + contrib
-                    }
+                    // A live reading already includes its day's transfers.
+                    let readToday = basis.isLiveValued && FX.startOfUTCDay(anchor.asOf) == day
+                    market[i] += anchor.value + (readToday ? 0 : paidSoFar - paidByAnchor)
+                    cash[i] += anchor.cash
+                    if let opening = basis.costBasisOpeningEur { cost[i] += opening + contributed }
                 }
-                let positions = max(0, marketValue - cashTotal)
-                out.append(PortfolioSeriesPoint(
-                    date: d,
-                    marketValueEur: marketValue,
-                    costBasisEur: costBasisTotal,
-                    cashEur: cashTotal,
-                    positionsEur: positions
-                ))
             }
-            return out
+            return dates.indices.map { i in
+                PortfolioSeriesPoint(
+                    date: dates[i], marketValueEur: market[i], costBasisEur: cost[i],
+                    cashEur: cash[i], positionsEur: max(0, market[i] - cash[i]))
+            }
         }
 
         public struct PeriodReturn: Equatable, Sendable {
@@ -461,12 +447,14 @@ extension CoreLogic {
             metrics: [UUID: AccountMetrics],
             periodStart: Date
         ) -> [UUID: PeriodReturn] {
+            let valuationsByAccount = Dictionary(grouping: valuations) { $0.account?.id }
+            let legsByAccount = Dictionary(grouping: legs, by: \.accountId)
             var out: [UUID: PeriodReturn] = [:]
             for basis in bases {
                 let accId = basis.accountId
                 guard let endValue = metrics[accId]?.valueEur else { continue }
-                let accValuations = valuations.filter { $0.account?.id == accId }
-                let accLegs = legs.filter { $0.accountId == accId }
+                let accValuations = valuationsByAccount[accId] ?? []
+                let accLegs = legsByAccount[accId] ?? []
                 let series = computePortfolioSeries(
                     bases: [basis], valuations: accValuations, legs: accLegs)
                 guard let first = series.first else { continue }

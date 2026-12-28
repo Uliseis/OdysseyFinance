@@ -278,7 +278,7 @@ enum StockFormat {
     let ctx = PreviewData.container.mainContext
     let account = try? ctx.fetch(FetchDescriptor<Account>(predicate: #Predicate { $0.liveValueSource == "t212" })).first
     let holdings = account.flatMap { account in
-        let metrics = InvestmentsModel.load(account: account, period: .all, in: ctx).metrics[account.id]
+        let metrics = InvestmentsModel.load(account: account, in: ctx).metrics[account.id]
         return CoreLogic.Stocks.holdings(for: account, cache: nil, pnlEur: metrics?.pnlEur,
                                          costBasisEur: metrics?.costBasisEur, in: ctx)
     }
