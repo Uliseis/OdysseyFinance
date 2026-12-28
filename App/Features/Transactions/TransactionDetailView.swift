@@ -199,9 +199,15 @@ struct TransactionDetailView: View {
     @ViewBuilder
     private var matchSection: some View {
         if let seg = tx.sharedExpenseGroup {
-            Section("Match") {
-                row("Group", seg.label)
+            Section {
+                NavigationLink { SharedExpenseGroupDetailView(group: seg) } label: {
+                    row("Group", seg.label)
+                }
                 row("Attribution", seg.attributionMonth.formatted(.dateTime.month(.wide).year()))
+            } header: {
+                Text("Match")
+            } footer: {
+                Text("Open the group to add more incoming money or undo the match.")
             }
         } else if canBeSharedPrimary {
             Section {
