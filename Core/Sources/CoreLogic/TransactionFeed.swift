@@ -113,6 +113,14 @@ extension CoreLogic {
             return try netEur(filter, from: interval.start, to: interval.end, in: ctx)
         }
 
+        @MainActor
+        public static func dayNetEur(
+            _ filter: Filter, day: Date, calendar: Calendar = .current, in ctx: ModelContext
+        ) throws -> Decimal {
+            guard let interval = calendar.dateInterval(of: .day, for: day) else { return 0 }
+            return try netEur(filter, from: interval.start, to: interval.end, in: ctx)
+        }
+
         public static func monthStart(_ date: Date, calendar: Calendar = .current) -> Date {
             calendar.dateInterval(of: .month, for: date)?.start ?? date
         }

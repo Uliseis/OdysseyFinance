@@ -22,7 +22,7 @@ struct TransactionsView: View {
 
     // Only the loaded pages live here; the store does the filtering, sorting and totals.
     @State private var rows: [CoreModel.Transaction] = []
-    @State private var sections: [MonthSection] = []
+    @State private var sections: [DaySection] = []
     @State private var matchCount = 0
     @State private var searchTotalEur: Decimal = 0
     // The search the loaded figures answer. The field runs ahead of it during the debounce,
@@ -99,12 +99,38 @@ struct TransactionsView: View {
             // Every match is loaded, so the rows themselves are the whole month.
             monthNets = buckets.mapValues { $0.reduce(Decimal(0)) { $0 + ($1.amountEur ?? 0) } }
         }
-        sections = order.map { key in
-            MonthSection(id: key,
-                         title: key.formatted(.dateTime.month(.wide).year()),
-                         net: monthNets[key] ?? 0,
-                         rows: buckets[key] ?? [])
+        sections = daySections()
+    }
+
+    // The rows are newest first, so days and months both come in runs.
+    private func daySections() -> [DaySection] {
+        let calendar = Calendar.current
+        var out: [DaySection] = []
+        for tx in rows {
+            let day = calendar.startOfDay(for: tx.bookedAt)
+            if out.last?.id == day {
+                out[out.count - 1].rows.append(tx)
+                continue
+            }
+            let month = CoreLogic.TransactionFeed.monthStart(tx.bookedAt)
+            let opensMonth = out.last.map { CoreLogic.TransactionFeed.monthStart($0.id) != month } ?? true
+            out.append(DaySection(id: day, title: Self.dayTitle(day), monthNet: opensMonth ? monthNets[month] ?? 0 : nil, rows: [tx]))
         }
+        for i in out.indices {
+            out[i].net = out[i].rows.reduce(Decimal(0)) { $0 + ($1.amountEur ?? 0) }
+        }
+        // The last day loaded may go on in the next page.
+        if hasMore, let last = out.indices.last {
+            out[last].net = (try? CoreLogic.TransactionFeed.dayNetEur(filter, day: out[last].id, in: ctx)) ?? out[last].net
+        }
+        return out
+    }
+
+    private static func dayTitle(_ day: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        return day.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
     }
 
     private var scopeCategories: [CoreModel.Category] {
@@ -140,22 +166,24 @@ struct TransactionsView: View {
         }
     }
 
-    // A header's net covers the whole month, not just the rows loaded so far.
-    struct MonthSection: Identifiable {
+    // The nets cover the whole day and month, not just the rows loaded so far.
+    private struct DaySection: Identifiable {
         let id: Date
         let title: String
-        let net: Decimal
-        let rows: [CoreModel.Transaction]
+        // Set on the first day shown of a month, whose header goes above it.
+        let monthNet: Decimal?
+        var rows: [CoreModel.Transaction]
+        var net: Decimal = 0
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                ForEach(sections) { month in
+                ForEach(sections) { day in
                     Section {
-                        ForEach(month.rows) { tx in
+                        ForEach(day.rows) { tx in
                             NavigationLink(value: tx) {
-                                TransactionRow(tx: tx)
+                                TransactionRow(tx: tx, showsDate: false)
                             }
                             .swipeActions(edge: .leading) {
                                 Button {
@@ -167,7 +195,12 @@ struct TransactionsView: View {
                             }
                         }
                     } header: {
-                        MonthHeader(title: month.title, net: month.net)
+                        VStack(alignment: .leading, spacing: Theme.Space.m) {
+                            if let net = day.monthNet {
+                                MonthHeader(title: day.id.formatted(.dateTime.month(.wide).year()), net: net)
+                            }
+                            DayHeader(title: day.title, net: day.net)
+                        }
                     }
                 }
                 if hasMore {
@@ -183,6 +216,7 @@ struct TransactionsView: View {
                     .onAppear { loadMore() }
                 }
             }
+            .listSectionSpacing(.compact)
             .navigationDestination(for: CoreModel.Transaction.self) { TransactionDetailView(tx: $0) }
             .task(id: PendingNavigation.shared.transactionId) {
                 guard let id = PendingNavigation.shared.transactionId else { return }
@@ -329,7 +363,7 @@ private struct MonthHeader: View {
         AdaptiveStack(alignment: .firstTextBaseline) {
             Text(title)
                 .font(.display(.title3, weight: .semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.primary)
             Spacer(minLength: Theme.Space.s)
             Text(Money.format(net, currency: "EUR"))
                 .font(.readout(.subheadline, weight: .medium))
@@ -341,10 +375,32 @@ private struct MonthHeader: View {
     }
 }
 
+private struct DayHeader: View {
+    let title: String
+    let net: Decimal
+
+    var body: some View {
+        AdaptiveStack(alignment: .firstTextBaseline) {
+            Text(title)
+            Spacer(minLength: Theme.Space.s)
+            Text((net > 0 ? "+" : "") + Money.format(net, currency: "EUR"))
+                .monospacedDigit()
+                .fontDesign(.rounded)
+        }
+        .font(.footnote.weight(.medium))
+        // Section headers dim hierarchical styles; a Color stays as it is.
+        .foregroundStyle(Color.secondary)
+        .textCase(nil)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct TransactionRow: View {
     let tx: CoreModel.Transaction
     // Off inside an account's own list, where every row would repeat the same name.
     var showsAccount = true
+    // Off where the rows sit under their day.
+    var showsDate = true
 
     private var title: String {
         let d = tx.transactionDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -383,10 +439,12 @@ struct TransactionRow: View {
                 .font(.subheadline.weight(.medium))
                 .axLineLimit(1)
             HStack(spacing: 6) {
-                Text(tx.bookedAt, format: .dateTime.day().month(.abbreviated))
-                    .fixedSize()
+                if showsDate {
+                    Text(tx.bookedAt, format: .dateTime.day().month(.abbreviated))
+                        .fixedSize()
+                }
                 if !subtitle.isEmpty {
-                    Text("· \(subtitle)").axLineLimit(1)
+                    Text(showsDate ? "· \(subtitle)" : subtitle).axLineLimit(1)
                 }
                 if tx.isTransfer {
                     Image(systemName: "arrow.left.arrow.right")

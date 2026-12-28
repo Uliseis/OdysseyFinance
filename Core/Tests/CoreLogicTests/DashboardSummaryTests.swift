@@ -48,6 +48,45 @@ final class DashboardSummaryTests: XCTestCase {
             in: try S.makeContext()), "no accounts ⇒ nil")
     }
 
+    func testNetWorthHistory_walksBalancesBackAndEndsAtTodaysNetWorth() throws {
+        let ctx = try S.makeContext()
+        let home = S.makeSpace(ctx)
+        let cash = AccountGroup(name: "Cash", kind: .cash, sortOrder: 1)
+        let invest = AccountGroup(name: "Invest", kind: .investment, sortOrder: 2)
+        [cash, invest].forEach(ctx.insert)
+        let checking = S.makeAccount(ctx, name: "Checking", space: home)
+        checking.group = cash; checking.manualOpeningBalance = 1100
+        let hidden = S.makeAccount(ctx, name: "Hidden", space: home, excluded: true)
+        let broker = S.makeAccount(ctx, name: "Broker", space: home, excluded: true)
+        broker.group = invest
+        func ago(_ days: Double) -> Date { now.addingTimeInterval(-days * 86_400) }
+        ctx.insert(PortfolioValuation(account: broker, asOf: ago(30), marketValueEur: 500))
+        ctx.insert(PortfolioValuation(account: broker, asOf: ago(10), marketValueEur: 600))
+        _ = S.makeTx(ctx, account: checking, amount: 100, amountEur: 100, direction: .credit, bookedAt: ago(50))
+        // 200 moved into the broker before its first reading, and 300 after its last: net worth
+        // doesn't change either time.
+        _ = S.makeTx(ctx, account: checking, amount: -200, amountEur: -200, direction: .debit, bookedAt: ago(36), isTransfer: true)
+        _ = S.makeTx(ctx, account: broker, amount: 200, amountEur: 200, direction: .credit, bookedAt: ago(36), isTransfer: true)
+        _ = S.makeTx(ctx, account: checking, amount: 70, amountEur: 70, direction: .credit, bookedAt: ago(20))
+        _ = S.makeTx(ctx, account: checking, amount: -40, amountEur: -40, direction: .debit, bookedAt: ago(3))
+        _ = S.makeTx(ctx, account: hidden, amount: -999, amountEur: -999, direction: .debit, bookedAt: ago(3))
+        _ = S.makeTx(ctx, account: checking, amount: -300, amountEur: -300, direction: .debit, bookedAt: ago(5), isTransfer: true)
+        _ = S.makeTx(ctx, account: broker, amount: 300, amountEur: 300, direction: .credit, bookedAt: ago(5), isTransfer: true)
+        try ctx.save()
+
+        func summary(weeks: Int) throws -> CoreLogic.Dashboard.Summary {
+            try XCTUnwrap(CoreLogic.Dashboard.summary(
+                spaceId: home.id, defaultSpaceId: home.id, months: 1, historyWeeks: weeks, now: now, cycle: .init(), in: ctx))
+        }
+        let s = try summary(weeks: 52)
+        XCTAssertEqual(s.totalNetWorth, 1630)
+        // Weekly from 49 days ago, since the first booking was 50 days ago.
+        XCTAssertEqual(s.history.map(\.eur), [1500, 1500, 1500, 1500, 1500, 1570, 1670, 1630])
+        XCTAssertEqual(s.history.last?.date, now)
+        XCTAssertEqual(try summary(weeks: 2).history.map(\.eur), [1570, 1670, 1630])
+        XCTAssertEqual(try summary(weeks: 0).history, [])
+    }
+
     func testFlowHistory_pagesJoinUpWithTheDashboard_andStopAtTheFirstTransaction() throws {
         typealias D = CoreLogic.Dashboard
         let ctx = try S.makeContext()
