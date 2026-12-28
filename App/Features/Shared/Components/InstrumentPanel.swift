@@ -11,6 +11,8 @@ struct InstrumentPanel<Content: View>: View {
         content
             .padding(Theme.Space.l)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // The panel is dark in both appearances, so its text and money colours are too.
+            .environment(\.colorScheme, .dark)
             .background(Theme.heroFill)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.hero, style: .continuous))
             .overlay(
@@ -21,12 +23,12 @@ struct InstrumentPanel<Content: View>: View {
 }
 
 extension View {
-    // Drops a panel into a Form/List row without the surrounding chrome fighting it.
+    // Drops a panel into a Form/List row without the surrounding chrome fighting it, its edges
+    // in line with the sections below.
     func instrumentPanelRow() -> some View {
         listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: Theme.Space.s, leading: Theme.Space.m,
-                                      bottom: Theme.Space.m, trailing: Theme.Space.m))
+            .listRowInsets(EdgeInsets(top: Theme.Space.s, leading: 0, bottom: Theme.Space.m, trailing: 0))
     }
 }
 

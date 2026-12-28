@@ -44,15 +44,13 @@ struct StockView: View {
                 let periods = offeredPeriods(detail)
                 Section {
                     StockSummaryCard(detail: detail)
-                        .listRowInsets(EdgeInsets(top: Theme.Space.s, leading: Theme.Space.m,
-                                                  bottom: Theme.Space.s, trailing: Theme.Space.m))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        .instrumentPanelRow()
                     if periods.count > 1 {
                         Picker("Period", selection: $period) {
                             ForEach(periods, id: \.self) { Text($0.label).tag($0) }
                         }
                         .pickerStyle(.segmented)
+                        .listRowInsets(.horizontal, 0)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     }
@@ -207,6 +205,10 @@ private struct StockSummaryCard: View {
     private var soldOn: Date? { detail.trades.first { $0.kind == .sell }?.occurredAt }
 
     var body: some View {
+        InstrumentPanel { figures }
+    }
+
+    private var figures: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(holding.label)

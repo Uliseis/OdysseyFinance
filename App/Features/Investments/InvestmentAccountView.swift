@@ -45,16 +45,14 @@ struct InvestmentAccountView: View {
             if let vm {
                 Section {
                     SummaryCard(title: "ACCOUNT VALUE", vm: vm, period: period)
-                        .listRowInsets(EdgeInsets(top: Theme.Space.s, leading: Theme.Space.m,
-                                                  bottom: Theme.Space.s, trailing: Theme.Space.m))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        .instrumentPanelRow()
                     Picker("Period", selection: $period) {
                         ForEach(CoreLogic.Investments.Period.allCases, id: \.self) {
                             Text($0.label).tag($0)
                         }
                     }
                     .pickerStyle(.segmented)
+                    .listRowInsets(.horizontal, 0)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
