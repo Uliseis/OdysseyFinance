@@ -159,6 +159,13 @@ private struct AccountMetricRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        HStack(spacing: Theme.Space.m) {
+            BankBadge(institution: row.institution, fallbackSymbol: row.symbol)
+            figures.alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        }
+    }
+
+    private var figures: some View {
         AdaptiveStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.name).axLineLimit(1)

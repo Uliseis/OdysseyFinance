@@ -351,7 +351,10 @@ private struct AccountDetailHeader: View {
     var body: some View {
         InstrumentPanel {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                PanelLabel(text: account.institution)
+                HStack(spacing: Theme.Space.s) {
+                    BankBadge(account: account, size: 28)
+                    PanelLabel(text: account.institution)
+                }
                 Text(balance.map { Money.format($0, currency: currency) } ?? "—")
                     .font(.readout(.largeTitle, weight: .bold))
                     .foregroundStyle(.white)

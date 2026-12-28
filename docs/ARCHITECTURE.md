@@ -7,7 +7,7 @@ Odyssey Finance is a single-user, local-first iOS app. There is no backend. The 
 | Module | Role | Depends on |
 |---|---|---|
 | `CoreModel` | SwiftData `@Model` types and enums. No logic. | — |
-| `CoreIntegrations` | HTTP clients: Enable Banking (PSD2), Trading 212, CoinGecko, EODHD, the ECB's reference rates. On-device RS256 JWT signing and Keychain storage. | `CoreModel` |
+| `CoreIntegrations` | HTTP clients: Enable Banking (PSD2), Trading 212, CoinGecko, EODHD, the ECB's reference rates, the App Store lookup (the banks' app icons). On-device RS256 JWT signing and Keychain storage. | `CoreModel` |
 | `CoreLogic` | All business rules: FX, categorisation, transfers and routes, invariants, shared expenses, budgets, dashboard maths, investments, recurring detection, automations, statement import, bank-sync orchestration. | `CoreModel`, `CoreIntegrations` |
 | `CoreSync` | CloudKit sync with `CKSyncEngine`: snapshots, record coding, conflict resolution, pull/push pipelines, background refresh. | all of the above |
 | `App` | SwiftUI views, the Face ID gate, App Intents, model-container wiring. | all of the above |
